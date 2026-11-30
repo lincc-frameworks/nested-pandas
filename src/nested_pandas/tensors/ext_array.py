@@ -47,7 +47,7 @@ from numpy.typing import DTypeLike
 from pandas import Index
 from pandas._typing import InterpolateOptions
 from pandas.api.extensions import no_default
-from pandas.api.types import is_list_like, is_scalar, pandas_dtype
+from pandas.api.types import is_bool_dtype, is_list_like, is_numeric_dtype, is_scalar, pandas_dtype
 from pandas.core.arraylike import OpsMixin  # type: ignore[attr-defined]
 from pandas.core.arrays import ArrowExtensionArray, ExtensionArray  # type: ignore[attr-defined]
 from pandas.core.indexers import (  # type: ignore[attr-defined]
@@ -815,14 +815,16 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
 
         - a TensorExtensionArray of the same length, applied row by row,
           with numpy broadcasting between the tensor shapes;
-        - None, pd.NA or a null pyarrow scalar, which makes every row missing;
+        - None, pd.NA, NaN or a null pyarrow scalar, which makes every row
+          missing;
         - a pyarrow tensor scalar, a single tensor, or any other pyarrow
           scalar, taken as its Python value;
         - any other scalar, applied to every element;
-        - a pyarrow array or chunked array, or a pandas ArrowExtensionArray,
-          of a tensor type, applied as a TensorExtensionArray, or of a
-          numeric or boolean type, one scalar per row with its nulls as
-          missing rows, see :meth:`_prepare_arrow_operand`;
+        - a pyarrow array or chunked array, or a pandas extension array such
+          as an arrow-backed or nullable array: of a tensor type, applied as
+          a TensorExtensionArray, or of a numeric or boolean dtype, one
+          scalar per row with its missing values as missing rows, see
+          :meth:`_prepare_column_operand`;
         - a numpy array with one more dimension than the tensors, a stack
           of one tensor per row, which must have ``n`` rows;
         - a 1-d numpy array of length ``n`` that is not of the tensor shape,
@@ -833,8 +835,8 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         - an object array, list or tuple of tensors, converted with
           :meth:`from_sequence`.
 
-        The operand is ``NotImplemented`` for pyarrow arrays of any other
-        type and for any other kind of value.
+        The operand is ``NotImplemented`` for arrays of any other dtype and
+        for any other kind of value.
 
         Raises
         ------
@@ -843,8 +845,7 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
             ``n`` rows, or if a numpy array cannot broadcast against the tensors.
         """
         if isinstance(other, TensorExtensionArray):
-            if len(other) != len(self):
-                raise ValueError(f"Lengths must match: {len(self)} != {len(other)}")
+            self._check_length(len(other))
             self._check_broadcast(other.dtype.shape)
             return other._values_block_of_rank(self.dtype.ndim), other.isna()
         if _is_na(other):
@@ -853,8 +854,10 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
             if isinstance(other.type, pa.FixedShapeTensorType):
                 return self._prepare_operand(_tensor_scalar_to_numpy(other))
             return self._prepare_operand(other.as_py())
-        if isinstance(other, pa.Array | pa.ChunkedArray | ArrowExtensionArray):
-            return self._prepare_arrow_operand(other)
+        if isinstance(other, pa.Array | pa.ChunkedArray):
+            other = ArrowExtensionArray(other)
+        if isinstance(other, ExtensionArray):
+            return self._prepare_column_operand(other)
         if is_scalar(other):
             return other, None
         if isinstance(other, list | tuple):
@@ -866,8 +869,7 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
 
         n, ndim = len(self), self.dtype.ndim
         if other.ndim == ndim + 1:
-            if other.shape[0] != n:
-                raise ValueError(f"Lengths must match: {n} != {other.shape[0]}")
+            self._check_length(other.shape[0])
             self._check_broadcast(other.shape[1:])
             return other, None
         if other.ndim == 1 and other.shape != self.dtype.shape and other.shape[0] == n:
@@ -879,32 +881,31 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
             f"Cannot broadcast an array of shape {other.shape} against tensors of shape {self.dtype.shape}"
         )
 
-    def _prepare_arrow_operand(
-        self, other: pa.Array | pa.ChunkedArray | ArrowExtensionArray
-    ) -> tuple[Any, np.ndarray | None]:
-        """Prepare an arrow array operand, see :meth:`_prepare_operand`.
+    def _prepare_column_operand(self, other: ExtensionArray) -> tuple[Any, np.ndarray | None]:
+        """Prepare a pandas extension array operand, see :meth:`_prepare_operand`.
 
-        An array of a tensor type is applied as a TensorExtensionArray. An
-        array of a numeric or boolean type is a column, one scalar per row,
-        whose nulls make the rows missing. Arrays of any other type are
-        ``NotImplemented``.
+        An arrow-backed array of a tensor type is applied as a
+        TensorExtensionArray. An array of a numeric or boolean dtype with a
+        non-object numpy dtype, as pandas' nullable and arrow-backed arrays
+        have, is a column, one scalar per row, whose missing values make the
+        rows missing. Any other array is ``NotImplemented``.
         """
-        array = other.__arrow_array__() if isinstance(other, ArrowExtensionArray) else other
-        if isinstance(array, pa.ChunkedArray):
-            array = array.combine_chunks()
-        if isinstance(array.type, pa.FixedShapeTensorType):
-            return self._prepare_operand(type(self)(array, dtype=TensorDtype(array.type)))
-        if not (
-            pa.types.is_integer(array.type)
-            or pa.types.is_floating(array.type)
-            or pa.types.is_boolean(array.type)
+        dtype = other.dtype
+        if (
+            isinstance(other, ArrowExtensionArray)
+            and isinstance(dtype, pd.ArrowDtype)
+            and isinstance(dtype.pyarrow_dtype, pa.FixedShapeTensorType)
         ):
+            return self._prepare_operand(type(self)(other.__arrow_array__(), dtype=TensorDtype(dtype)))
+        numpy_dtype = getattr(dtype, "numpy_dtype", None)
+        if numpy_dtype is None or numpy_dtype == np.object_:
+            return NotImplemented, None  # e.g. strings, or decimals, which numpy cannot compute with
+        if not (is_numeric_dtype(dtype) or is_bool_dtype(dtype)):
             return NotImplemented, None
-        if len(array) != len(self):
-            raise ValueError(f"Lengths must match: {len(self)} != {len(array)}")
-        fill = False if pa.types.is_boolean(array.type) else 0
-        values = array.fill_null(fill).to_numpy(zero_copy_only=False)
-        return self._per_row_operand(values, array.is_null().to_numpy(zero_copy_only=False))
+        self._check_length(len(other))
+        mask = np.asarray(other.isna(), dtype=bool)
+        values = other.to_numpy(dtype=numpy_dtype, na_value=False if is_bool_dtype(dtype) else 0)
+        return self._per_row_operand(values, mask)
 
     def _per_row_operand(
         self, values: np.ndarray, mask: np.ndarray | None
@@ -913,6 +914,11 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         if no row is missing."""
         values = values.reshape((len(self), *(1,) * self.dtype.ndim))
         return values, mask if mask is not None and mask.any() else None
+
+    def _check_length(self, length: int) -> None:
+        """Raise a ValueError if a per-row operand does not have one entry per row."""
+        if length != len(self):
+            raise ValueError(f"Lengths must match: {len(self)} != {length}")
 
     def _check_broadcast(self, shape: tuple[int, ...]) -> None:
         """Raise a ValueError naming both shapes if tensors of ``shape`` cannot broadcast against ours."""
@@ -963,23 +969,36 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         )
         return type(self)._from_stack_masked(result, dtype=dtype, mask=mask)
 
+    def _apply_elementwise(
+        self, func: Callable[..., Any], operands: Sequence[Any], masks: Sequence[np.ndarray]
+    ) -> Self | tuple[Self, ...]:  # type: ignore[name-defined] # noqa: F821
+        """Call ``func`` on the prepared ``operands``, in which None stands for this array's values block,
+        and wrap its result, or each result of a tuple, with the OR of the row ``masks``.
+
+        Floating-point warnings are suppressed, so division by zero gives
+        inf or nan silently, as pandas does.
+        """
+        own = self._values_block_for(*(operand for operand in operands if operand is not None))
+        arrays = [own if operand is None else operand for operand in operands]
+        mask = np.any(masks, axis=0)
+        with np.errstate(all="ignore"):
+            result = func(*arrays)
+        if isinstance(result, tuple):  # divmod, np.modf
+            return tuple(self._wrap_elementwise_result(part, mask) for part in result)
+        return self._wrap_elementwise_result(result, mask)
+
     def _arith_method(self, other, op):
         """Apply a binary arithmetic operator, or ``divmod``, tensor by tensor.
 
         See :meth:`_prepare_operand` for the supported ``other`` operands.
         Rows missing in either operand are missing in the result. The values
-        follow numpy, including the result dtype and the silent handling of
-        division by zero, as pandas does.
+        follow numpy, including the result dtype.
         """
         right, right_mask = self._prepare_operand(other)
         if right is NotImplemented:
             return NotImplemented
-        mask = self.isna() if right_mask is None else self.isna() | right_mask
-        with np.errstate(all="ignore"):
-            result = op(self._values_block_for(right), right)
-        if isinstance(result, tuple):  # divmod
-            return tuple(self._wrap_elementwise_result(part, mask) for part in result)
-        return self._wrap_elementwise_result(result, mask)
+        masks = [self.isna()] if right_mask is None else [self.isna(), right_mask]
+        return self._apply_elementwise(op, [None, right], masks)
 
     def _cmp_method(self, other, op):
         """Comparison operators are not defined for tensors and raise ``TypeError``."""
@@ -1008,39 +1027,32 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         """Apply an elementwise numpy ufunc, such as ``np.sqrt`` or ``np.minimum``, tensor by tensor.
 
         Only plain calls are supported, not reductions or other ufunc
-        methods, nor an ``out`` argument. The other inputs follow
-        :meth:`_prepare_operand`, and rows missing in any input are missing
-        in the result. Ufuncs with several outputs, such as ``np.modf``, give
-        a tuple of arrays. The comparison and logical ufuncs raise
-        ``TypeError``, like the operators.
+        methods, nor the ``out`` argument or a ``where`` mask. The other inputs
+        follow :meth:`_prepare_operand`, and rows missing in any input are
+        missing in the result. Ufuncs with several outputs, such as
+        ``np.modf``, give a tuple of arrays. The comparison and logical
+        ufuncs raise ``TypeError``, like the operators.
         """
-        if method != "__call__" or kwargs.get("out") is not None:
+        if method != "__call__" or kwargs.get("out") is not None or kwargs.get("where", True) is not True:
             return NotImplemented
         if ufunc in COMPARISON_AND_LOGICAL_UFUNCS:
             raise TypeError(
                 f"'{ufunc.__name__}' is not supported for tensors: comparison and logical operations are "
                 "not defined for TensorExtensionArray"
             )
-        arrays: list[Any] = []
+        operands: list[Any] = []
         masks = [self.isna()]
         for value in inputs:
             if value is self:
-                arrays.append(None)
+                operands.append(None)
                 continue
             operand, mask = self._prepare_operand(value)
             if operand is NotImplemented:
                 return NotImplemented
-            arrays.append(operand)
+            operands.append(operand)
             if mask is not None:
                 masks.append(mask)
-        own = self._values_block_for(*(array for array in arrays if array is not None))
-        arrays = [own if array is None else array for array in arrays]
-        mask = np.any(masks, axis=0)
-        with np.errstate(all="ignore"):
-            result = ufunc(*arrays, **kwargs)
-        if isinstance(result, tuple):  # e.g. np.modf, np.divmod
-            return tuple(self._wrap_elementwise_result(part, mask) for part in result)
-        return self._wrap_elementwise_result(result, mask)
+        return self._apply_elementwise(lambda *arrays: ufunc(*arrays, **kwargs), operands, masks)
 
     # End of Arithmetic #
 

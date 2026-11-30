@@ -425,6 +425,11 @@ OPERANDS = [
         lambda stack: PER_ROW.reshape(-1, 1, 1),
         id="per-row-arrow-series",
     ),
+    pytest.param(
+        lambda s: pd.Series(PER_ROW, index=s.index, name=s.name, dtype="Float64"),
+        lambda stack: PER_ROW.reshape(-1, 1, 1),
+        id="per-row-nullable-series",
+    ),
 ]
 """Right operands, as (operand for the series, the numpy equivalent for its stack)."""
 
@@ -468,7 +473,17 @@ def test_arithmetic_reflected_operators(op, operand, numpy_operand):
 
 
 @pytest.mark.parametrize(
-    "op", [operator.iadd, operator.isub, operator.imul, operator.itruediv], ids=lambda op: op.__name__
+    "op",
+    [
+        operator.iadd,
+        operator.isub,
+        operator.imul,
+        operator.itruediv,
+        operator.ifloordiv,
+        operator.imod,
+        operator.ipow,
+    ],
+    ids=lambda op: op.__name__,
 )
 def test_arithmetic_inplace_operators(op):
     """Test that the in-place forms update the series, including a dtype-changing one."""
@@ -503,8 +518,8 @@ def test_arithmetic_aligns_on_index_with_outer_join():
 
 
 def test_arithmetic_null_propagation():
-    """Test that a missing row on either side gives a missing row, and a missing scalar makes every row
-    missing."""
+    """Test that a missing row on either side gives a missing row, and a missing scalar, pd.NA, None or
+    NaN, makes every row missing."""
     left = _series_for_arithmetic()
     right = TensorSeries(
         TensorExtensionArray.from_sequence([None, tensor(1), tensor(2), tensor(3)]), index=left.index
@@ -514,7 +529,7 @@ def test_arithmetic_null_propagation():
     np.testing.assert_array_equal((right * left).isna(), [True, False, True, False])
     np.testing.assert_array_equal((left * right).to_stack()[[1, 3]], tensor_stack([1, 3]) ** 2)
 
-    for missing in [pd.NA, None]:
+    for missing in [pd.NA, None, np.nan]:
         result = left + missing
         assert type(result) is TensorSeries
         assert result.isna().all()
@@ -522,9 +537,9 @@ def test_arithmetic_null_propagation():
 
 
 def test_arithmetic_with_pyarrow_operands():
-    """Test that pyarrow scalars and arrays, and arrow-backed Series, are operands: a tensor scalar or
-    array applies as tensors, a numeric or boolean array as one scalar per row, and other types raise a
-    TypeError."""
+    """Test that pyarrow scalars and arrays, and arrow-backed or nullable Series, are operands: a tensor
+    scalar or array applies as tensors, a numeric or boolean array as one scalar per row, and other types
+    raise a TypeError."""
     series = _series_for_arithmetic()
     missing = series.isna().to_numpy()
     per_row = PER_ROW.reshape(-1, 1, 1)
@@ -541,8 +556,11 @@ def test_arithmetic_with_pyarrow_operands():
     _assert_tensor_result(
         series * pa.chunked_array([[1.0, 2.0], [3.0, 4.0]]), series, STACK * per_row, missing
     )
-    bools = pd.Series([True, False, True, False], index=series.index, name="t", dtype="bool[pyarrow]")
-    _assert_tensor_result(series * bools, series, STACK * np.array([1, 0, 1, 0]).reshape(-1, 1, 1), missing)
+    for dtype in ["bool[pyarrow]", "boolean"]:
+        bools = pd.Series([True, False, True, False], index=series.index, name="t", dtype=dtype)
+        _assert_tensor_result(
+            series * bools, series, STACK * np.array([1, 0, 1, 0]).reshape(-1, 1, 1), missing
+        )
     ints = pd.Series([1, 2, 3, 4], index=series.index, name="t", dtype="int64[pyarrow]")
     _assert_tensor_result(ints * series, series, STACK * per_row, missing)
 
@@ -550,13 +568,19 @@ def test_arithmetic_with_pyarrow_operands():
         series + pa.array(["a", "b", "c", "d"])
     with pytest.raises(TypeError):
         series + pd.Series(["a", "b", "c", "d"], index=series.index, dtype="string[pyarrow]")
+    decimals = pd.Series([1, 2, 3, 4], index=series.index, dtype=pd.ArrowDtype(pa.decimal128(5, 2)))
+    with pytest.raises(TypeError):
+        series * decimals
+    with pytest.raises(TypeError):
+        decimals * TensorSeries.from_stack(np.arange(8).reshape(4, 2), index=series.index)
     with pytest.raises(ValueError, match="Lengths must match"):
         series + pa.array([1.0, 2.0])
 
 
 def test_arithmetic_missing_per_row_scalars_give_missing_rows():
     """Test that a missing scalar in a per-row operand makes that row missing, whether it is NaN in a numpy
-    array or float Series, a null in a pyarrow array or arrow-backed Series, or a label the Series lacks."""
+    array or float Series, a null in a pyarrow array, an arrow-backed or nullable Series, or a label the
+    Series lacks."""
     series = TensorSeries.from_stack(tensor_stack([0, 1, 2, 3]), index=[10, 11, 12, 13], name="t")
     present = np.array([1.0, 3.0, 4.0]).reshape(-1, 1, 1)
     operands = [
@@ -565,6 +589,8 @@ def test_arithmetic_missing_per_row_scalars_give_missing_rows():
         pa.array([1.0, None, 3.0, 4.0]),
         pd.Series([1.0, None, 3.0, 4.0], index=series.index, dtype="double[pyarrow]"),
         pd.Series([1, None, 3, 4], index=series.index, dtype="int64[pyarrow]"),
+        pd.Series([1.0, None, 3.0, 4.0], index=series.index, dtype="Float64"),
+        pd.Series([1, None, 3, 4], index=series.index, dtype="Int64"),
         pd.Series([1.0, 3.0, 4.0], index=[10, 12, 13]),
     ]
 
@@ -688,6 +714,13 @@ def test_ufuncs():
     expected[0, 0, 0] = False
     np.testing.assert_array_equal(finite.to_stack(na_value=True), expected)
 
+    # out= and a where= mask are not supported, so numpy reports that no operand handled the call, while
+    # the default where=True is accepted
+    for kwargs in [{"out": (series.array,)}, {"where": np.array([True, False, True, False])}]:
+        with pytest.raises(TypeError):
+            np.add(series.array, 1, **kwargs)
+    _assert_tensor_result(np.add(series, 2, where=True), series, STACK + 2, missing)
+
     # A ufunc between two tensor series aligns on the index
     other = TensorSeries.from_stack(tensor_stack([3, 2, 1, 0]), index=[13, 12, 11, 10])
     np.testing.assert_array_equal(np.add(series, other).to_stack()[[0, 1, 3]], STACK[[0, 1, 3]] * 2)
@@ -745,6 +778,7 @@ def test_arithmetic_other_dtype_unchanged():
     series = _non_tensor_series([1.0, 2.0, 3.0])
 
     assert (series + 1).tolist() == [2.0, 3.0, 4.0]
+    assert (pd.Series([1.0, 2.0, 3.0]) * series).tolist() == [1.0, 4.0, 9.0]
     assert (series == 2.0).tolist() == [False, True, False]
     assert (series > 1.5).tolist() == [False, True, True]
     assert np.sqrt(series).tolist() == [1.0, np.sqrt(2.0), np.sqrt(3.0)]
