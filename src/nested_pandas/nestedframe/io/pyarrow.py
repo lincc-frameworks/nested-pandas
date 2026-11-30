@@ -188,9 +188,9 @@ def _read_struct_subcolumns(
     if unsupported := [key for key, value in kwargs.items() if key != "partitioning" and value is not None]:
         raise _StructSubcolumnsUnsupportedError(f"unsupported read_table options: {unsupported}")
     with contextlib.ExitStack() as stack:
-        # fsspec: skip the block cache. pyarrow requests just the needed ranges, and readahead
-        # blocks re-download them (5x slower on S3). pyarrow opens other sources itself.
+        # Leave None and pyarrow.fs.FileSystem for ParquetFile to open directly.
         if isinstance(filesystem, fsspec.AbstractFileSystem):
+            # Skip fsspec's block cache: pyarrow already requests only the needed ranges.
             path, filesystem = stack.enter_context(filesystem.open(path, "rb", cache_type="none")), None
         parquet_file = stack.enter_context(pq.ParquetFile(path, filesystem=filesystem))
         file_schema = parquet_file.schema_arrow
