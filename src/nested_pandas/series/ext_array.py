@@ -359,14 +359,14 @@ class NestedExtensionArray(ExtensionArray):
             return
 
         # For integer keys, `value_index` maps each set position (in mask order) to the element
-        # of a sequence `value` to take, so that duplicate keys follow numpy: the last one wins.
+        # of a sequence `value` to take. With duplicate keys the first one wins, as in pandas'
+        # ArrowExtensionArray (pandas GH#58530).
         value_index: np.ndarray | None = None
         if key.dtype.kind in "iu":
             key = np.where(key < 0, key + len(self), key)
             if key.min() < 0 or key.max() >= len(self):
                 raise IndexError("index out of bounds")
-            _, last_reversed = np.unique(key[::-1], return_index=True)
-            value_index = len(key) - 1 - last_reversed
+            _, value_index = np.unique(key, return_index=True)
             np_mask = np.zeros(len(self), dtype=np.bool_)
             np_mask[key] = True
             pa_mask = pa.array(np_mask)
