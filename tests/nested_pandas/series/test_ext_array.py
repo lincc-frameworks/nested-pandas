@@ -666,10 +666,13 @@ def test___setitem___unsorted_integer_keys():
 
 
 def test___setitem___duplicate_integer_keys():
-    """With duplicate positions the last value wins, as in numpy."""
+    """With duplicate positions the first value wins, as in pandas' ArrowExtensionArray."""
     ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
     ext_array[[1, 1]] = _single_row_dfs([10, 20])
-    assert _column_a(ext_array) == [0, 20, 2, 3]
+    assert _column_a(ext_array) == [0, 10, 2, 3]
+    # The same position written as a positive and as a negative index is a duplicate too
+    ext_array[[0, -4]] = _single_row_dfs([30, 40])
+    assert _column_a(ext_array) == [30, 10, 2, 3]
 
 
 def test___setitem___raises_for_out_of_bounds_integer_keys():
