@@ -266,9 +266,9 @@ def _read_parquet_into_table(
                 path_to_data, filesystem, storage_options, columns, **kwargs
             )
 
-        # Not for HTTP(S): reading just the requested leaves takes a request per row group, while
-        # fsspec.parquet merges ranges into a few (36 MB test file: 25 requests for 12 MB vs 2 for
-        # 37 MB). Each HTTP round trip is expensive; S3-like stores handle many ranged reads well.
+        # Not for HTTP(S): reading just the requested leaves issues a request per row group, while
+        # fsspec.parquet merges ranges into fewer requests. HTTP round trips are expensive;
+        # S3-like stores handle many ranged reads well.
         if (
             columns is not None
             and any("." in col for col in columns)
