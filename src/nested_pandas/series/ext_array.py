@@ -328,7 +328,9 @@ class NestedExtensionArray(ExtensionArray):
 
         scalar_or_array = self.struct_array[item]
         if isinstance(scalar_or_array, pa.StructScalar):
-            return self._convert_struct_scalar_to_df(scalar_or_array, copy=False)
+            return self._convert_struct_scalar_to_df(
+                scalar_or_array, copy=False, na_value=self.dtype.na_value
+            )
         # Logically, it must be a pa.ChunkedArray if it is not a scalar
         return self._wrap_selection(cast(pa.ChunkedArray, scalar_or_array))
 
@@ -406,7 +408,7 @@ class NestedExtensionArray(ExtensionArray):
 
     def __iter__(self) -> Iterator[pd.DataFrame]:
         for value in self._struct_storage:
-            yield self._convert_struct_scalar_to_df(value, copy=False)
+            yield self._convert_struct_scalar_to_df(value, copy=False, na_value=self.dtype.na_value)
 
     # We do not implement it yet, because pa.compute.equal does not work for struct arrays
     # ArrowExtensionArray does not implement it for struct arrays neither
@@ -431,7 +433,7 @@ class NestedExtensionArray(ExtensionArray):
             Whether to copy the data. It is not guaranteed that the data
             will not be copied if copy is False.
         na_value : Any, optional
-            The value to use for missing values. If not provided, None
+            The value to use for missing values. If not provided, pd.NA
             will be used.
 
         Returns
@@ -441,7 +443,7 @@ class NestedExtensionArray(ExtensionArray):
             time-series.
         """
         if na_value is no_default:
-            na_value = None
+            na_value = self.dtype.na_value
 
         # Hack with np.empty is the only way to force numpy to create a 1-d array of objects
         result = np.empty(shape=len(self), dtype=object)

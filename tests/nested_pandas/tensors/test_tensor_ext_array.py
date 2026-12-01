@@ -641,10 +641,13 @@ def test___setitem___list_of_tensors(array, stack):
 
 
 def test___setitem___with_duplicate_integer_keys(array):
-    """Test that duplicate integer keys are handled like numpy: the value for each unique key is used."""
-    array[[1, 1, 2]] = [np.zeros(TENSOR_SHAPE), np.zeros(TENSOR_SHAPE), np.ones(TENSOR_SHAPE)]
+    """Test that with duplicate integer keys the first value wins, as in pandas' ArrowExtensionArray."""
+    array[[1, 1, 2]] = [np.zeros(TENSOR_SHAPE), np.full(TENSOR_SHAPE, 5.0), np.ones(TENSOR_SHAPE)]
     assert_array_equal(array[1], np.zeros(TENSOR_SHAPE))
     assert_array_equal(array[2], np.ones(TENSOR_SHAPE))
+    # The same position written as a positive and as a negative index is a duplicate too
+    array[[0, -len(array)]] = [np.full(TENSOR_SHAPE, 7.0), np.full(TENSOR_SHAPE, 8.0)]
+    assert_array_equal(array[0], np.full(TENSOR_SHAPE, 7.0))
 
 
 def test___setitem___with_boolean_mask(array, stack):

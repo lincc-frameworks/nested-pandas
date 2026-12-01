@@ -6,10 +6,11 @@ defines in its own ``conftest.py`` files, which are not importable, so the ones
 the nested suites use are replicated here with the same names and semantics.
 """
 
+import operator
+
 import pandas as pd
 import pyarrow as pa
 import pytest
-from pandas.api.types import is_scalar
 
 from nested_pandas import NestedDtype
 from nested_pandas.series.ext_array import NestedExtensionArray
@@ -24,7 +25,7 @@ NO_VIEWS = (
     "an arrow-backed array cannot share buffers with a view (pandas' ArrowExtensionArray xfails this too)"
 )
 NO_EQ = "== is not implemented for nested arrays, and is elementwise between two nested dataframes"
-NA_IS_NONE = "a missing element is converted to None, while NestedDtype.na_value is pd.NA"
+NA_AMONG_FRAMES = "pandas' asserters cannot compare object arrays that hold pd.NA next to DataFrames"
 NO_JSON = "nested columns do not round-trip through JSON"
 
 XFAIL_STRICT = {
@@ -91,9 +92,9 @@ XFAIL_FOR_PARAMS = {
 each entry applies to the tests whose parameters include all of ``params``."""
 
 XFAIL_FOR_IDS = {
-    # The indexes that leave positions missing after unstacking. Those are filled with na_value in the
-    # object-dtype frame the test compares with, and with None when the nested result is cast to object.
-    "test_unstack": [(index, NA_IS_NONE) for index in ("index1", "index2", "index3")],
+    # The indexes that leave positions missing after unstacking. The result is right, with pd.NA at
+    # those positions, but the test casts it to object to compare it.
+    "test_unstack": [(index, NA_AMONG_FRAMES) for index in ("index1", "index2", "index3")],
 }
 """Suite tests that must fail only for some parameter ids, for parameters that are not plain values:
 name -> [(id, reason), ...], where each entry applies to the tests whose id includes ``id``."""
@@ -191,12 +192,8 @@ def data_missing_for_sorting():
 
 @pytest.fixture
 def na_cmp():
-    """Binary operator comparing two NA values.
-
-    Not ``operator.is_``: a missing element is read back as ``None`` while ``NestedDtype.na_value``
-    is ``pd.NA``.
-    """
-    return lambda left, right: is_scalar(left) and is_scalar(right) and pd.isna(left) and pd.isna(right)
+    """Binary operator comparing two NA values; pd.NA is a singleton."""
+    return operator.is_
 
 
 @pytest.fixture
