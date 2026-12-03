@@ -293,6 +293,32 @@ def test_to_parquet(nested_parquet_path):
         assert_frame_equal(nf, nf2)
 
 
+@pytest.mark.parametrize("as_upath", [False, True])
+def test_to_parquet_fsspec_path(nested_parquet_path, as_upath):
+    """Test writing to an fsspec filesystem given as a URI string or a UPath"""
+    nf = read_parquet(nested_parquet_path)
+
+    path = f"memory://test_to_parquet_fsspec_path/{as_upath}/nested.parquet"
+    if as_upath:
+        path = UPath(path)
+    nf.to_parquet(path)
+
+    nf2 = read_parquet(path)
+    assert_frame_equal(nf, nf2)
+
+
+def test_to_parquet_file_object(nested_parquet_path):
+    """Test writing to a file-like object"""
+    nf = read_parquet(nested_parquet_path)
+
+    buffer = io.BytesIO()
+    nf.to_parquet(buffer)
+    buffer.seek(0)
+
+    nf2 = read_parquet(buffer)
+    assert_frame_equal(nf, nf2)
+
+
 @pytest.mark.parametrize("list_struct", [False, True])
 def test_to_pyarrow_list_struct_roundtrip(list_struct, nested_parquet_path):
     """to_pyarrow / to_parquet support both nested layouts and round-trip."""
