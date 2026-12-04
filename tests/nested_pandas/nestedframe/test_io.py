@@ -319,6 +319,18 @@ def test_to_parquet_file_object(nested_parquet_path):
     assert_frame_equal(nf, nf2)
 
 
+@pytest.mark.parametrize("path_type", [str, Path, UPath])
+def test_to_parquet_local_path(nested_parquet_path, tmp_path, path_type):
+    """Test writing to a local file given as a str, Path or UPath"""
+    nf = read_parquet(nested_parquet_path)
+
+    path = path_type(tmp_path / "nested.parquet")
+    nf.to_parquet(path)
+
+    nf2 = read_parquet(path)
+    assert_frame_equal(nf, nf2)
+
+
 @pytest.mark.parametrize("list_struct", [False, True])
 def test_to_pyarrow_list_struct_roundtrip(list_struct, nested_parquet_path):
     """to_pyarrow / to_parquet support both nested layouts and round-trip."""
