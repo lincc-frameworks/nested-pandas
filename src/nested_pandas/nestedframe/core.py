@@ -2641,8 +2641,9 @@ class NestedFrame(pd.DataFrame):
 
         Parameters
         ----------
-        path : str
-            The path to the parquet file
+        path : str, Path, UPath, or file-like object
+            Where to write the parquet file. Strings are handled like in
+            ``read_parquet``, so URIs such as ``s3://...`` are supported.
         list_struct: bool
             Layout for the nested columns. If False (default), pack each nested
             column as a struct-of-lists (``struct<field: list<...>, ...>``). If
@@ -2667,5 +2668,12 @@ class NestedFrame(pd.DataFrame):
         >>> nf = generate_data(5,5, seed=1)
         >>> nf.to_parquet("nestedframe.parquet")  # doctest: +SKIP
         """
+        # Resolve path and filesystem the same way read_parquet does,
+        # unless the caller passed a filesystem explicitly.
+        if kwargs.get("filesystem") is None:
+            # Imported here to avoid a circular import with nestedframe.io
+            from nested_pandas.nestedframe.io.pyarrow import _transform_read_parquet_data_arg
+
+            path, kwargs["filesystem"] = _transform_read_parquet_data_arg(path)
         table = self.to_pyarrow(list_struct=list_struct, large_list=large_list)
         return pq.write_table(table, path, **kwargs)
