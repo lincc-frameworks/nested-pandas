@@ -1087,7 +1087,7 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
 
         aligned_pieces = self._aligned_pieces(tensors) or [(0, len(self), [None] * len(tensors))]
         with np.errstate(all="ignore"):
-            per_piece = [acompute(start, stop, pieces) for start, stop, pieces in aligned_pieces]
+            per_piece = [compute(start, stop, pieces) for start, stop, pieces in aligned_pieces]
         missing_rows = [missing for _, missing in per_piece]
         # Several outputs come from divmod, or ufuncs such as np.modf
         outputs = tuple(
