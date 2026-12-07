@@ -568,6 +568,11 @@ def test_arithmetic_with_pyarrow_operands():
         series + pa.array(["a", "b", "c", "d"])
     with pytest.raises(TypeError):
         series + pd.Series(["a", "b", "c", "d"], index=series.index, dtype="string[pyarrow]")
+    timestamps = pd.Series(pd.date_range("2026-01-01", periods=4), index=series.index).astype(
+        pd.ArrowDtype(pa.timestamp("ns"))
+    )
+    with pytest.raises(TypeError):
+        series + timestamps
     decimals = pd.Series([1, 2, 3, 4], index=series.index, dtype=pd.ArrowDtype(pa.decimal128(5, 2)))
     with pytest.raises(TypeError):
         series * decimals
@@ -599,6 +604,21 @@ def test_arithmetic_missing_per_row_scalars_give_missing_rows():
             assert type(result) is TensorSeries
             np.testing.assert_array_equal(result.isna(), [False, True, False, False])
             np.testing.assert_array_equal(result.to_stack()[[0, 2, 3]], STACK[[0, 2, 3]] * present)
+
+
+def test_arithmetic_missing_per_row_scalars_are_never_computed_with():
+    """Test that the placeholder standing in for a missing per-row scalar does not leak: dividing integer
+    tensors by a column with a missing value neither warns nor raises, and only that row is missing."""
+    stack = np.arange(1, 9).reshape(4, 2)
+    series = TensorSeries.from_stack(stack, name="t")
+    for dtype in ["Int64", "int64[pyarrow]"]:
+        divisors = pd.Series([1, None, 2, 4], dtype=dtype)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            results = [series // divisors, series % divisors, series / divisors, divisors // series]
+        for result in results:
+            np.testing.assert_array_equal(result.isna(), [False, True, False, False])
+        np.testing.assert_array_equal(results[0].to_stack(na_value=-1), [[1, 2], [-1, -1], [2, 3], [1, 2]])
 
 
 def test_arithmetic_dtype_promotion_and_dim_names():
