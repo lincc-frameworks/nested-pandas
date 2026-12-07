@@ -48,7 +48,16 @@ from numpy.typing import DTypeLike
 from pandas import Index
 from pandas._typing import InterpolateOptions
 from pandas.api.extensions import no_default
-from pandas.api.types import is_bool_dtype, is_list_like, is_numeric_dtype, is_scalar, pandas_dtype
+from pandas.api.types import (
+    is_bool,
+    is_bool_dtype,
+    is_complex,
+    is_list_like,
+    is_number,
+    is_numeric_dtype,
+    is_scalar,
+    pandas_dtype,
+)
 from pandas.core.arraylike import OpsMixin  # type: ignore[attr-defined]
 from pandas.core.arrays import ArrowExtensionArray, ExtensionArray  # type: ignore[attr-defined]
 from pandas.core.indexers import (  # type: ignore[attr-defined]
@@ -70,6 +79,10 @@ MIN_ELEMENTS_PER_PIECE = 2**16
 """Smallest average number of tensor elements per piece for which elementwise operations on chunked
 arrays are computed piece by piece. With smaller pieces the overhead of each piece, tens of microseconds,
 exceeds the cost of copying the chunks into one block, so they are combined first."""
+
+NUMERIC_AND_BOOLEAN_KINDS = "biuf"
+"""Kinds of the numpy dtypes that tensors can be computed with: booleans, integers and floats. Complex
+numbers are left out because arrow has no type to store the result in."""
 
 COMPARISON_AND_LOGICAL_UFUNCS = frozenset(
     {
@@ -831,7 +844,7 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
           missing;
         - a pyarrow tensor scalar, a single tensor, or any other pyarrow
           scalar, taken as its Python value;
-        - any other scalar, applied to every element;
+        - any other real number or boolean scalar, applied to every element;
         - a pyarrow array or chunked array, or a pandas extension array such
           as an arrow-backed or nullable array: of a tensor type, applied as
           a TensorExtensionArray, or of a numeric or boolean dtype, one
@@ -847,8 +860,10 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         - an object array, list or tuple of tensors, converted with
           :meth:`from_sequence`.
 
-        The operand is ``NotImplemented`` for arrays of any other dtype and
-        for any other kind of value.
+        The operand is ``NotImplemented`` for any other kind of value, and for
+        scalars and arrays that are not real numbers or booleans, such as
+        strings, whether numpy, pyarrow or pandas ones, so that these give a
+        ``TypeError``.
 
         Raises
         ------
@@ -871,13 +886,20 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         if isinstance(other, ExtensionArray):
             return self._prepare_column_operand(other)
         if is_scalar(other):
-            return other, None
+            # Only real numbers and booleans, not e.g. strings, timestamps or complex numbers
+            is_real = (is_number(other) and not is_complex(other)) or is_bool(other)
+            return (other, None) if is_real else (NotImplemented, None)
         if isinstance(other, list | tuple):
             other = np.asarray(other)
         if not isinstance(other, np.ndarray):
             return NotImplemented, None
         if other.dtype == np.object_:
+            if any(isinstance(value, str | bytes) for value in other.flat):
+                # Strings held as objects, which is also how pandas passes its string arrays to ufuncs
+                return NotImplemented, None
             return self._prepare_operand(type(self)._from_sequence(other, dtype=self.dtype))
+        if other.dtype.kind not in NUMERIC_AND_BOOLEAN_KINDS:
+            return NotImplemented, None  # e.g. numpy strings ("<U"), bytes, datetimes or complex
 
         n, ndim = len(self), self.dtype.ndim
         if other.ndim == ndim + 1:

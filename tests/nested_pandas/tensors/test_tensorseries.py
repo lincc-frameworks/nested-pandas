@@ -582,6 +582,52 @@ def test_arithmetic_with_pyarrow_operands():
         series + pa.array([1.0, 2.0])
 
 
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "a",
+        np.str_("a"),
+        b"a",
+        pa.scalar("a"),
+        pd.Timestamp("2026-01-01"),
+        1j,
+        np.complex64(1j),
+        np.array(["a", "b", "c", "d"]),  # "<U" strings, one per row
+        np.array(["a", "b", "c"]),  # of the shape of a row of a tensor
+        np.full((4, *TENSOR_SHAPE), "a"),  # a stack
+        ["a", "b", "c", "d"],
+        np.array(["a", "b", "c", "d"], dtype=object),
+        np.array([b"a", b"b", b"c", b"d"]),
+        np.array(["2026-01-01"] * 4, dtype="datetime64[D]"),
+        np.array([1j, 2j, 3j, 4j]),
+        pa.array(["a", "b", "c", "d"]),
+        pa.array(["a", "b", "c", "d"], pa.large_string()),
+        pa.chunked_array([["a", "b"], ["c", "d"]]),
+        pd.array(["a", "b", "c", "d"], dtype=pd.ArrowDtype(pa.string())),
+        pd.array(["a", "b", "c", "d"], dtype="string[pyarrow]"),
+        pd.array(["a", "b", "c", "d"], dtype="string[python]"),
+        pd.array(["a", "b", "c", "d"], dtype="str"),
+    ],
+)
+def test_arithmetic_with_operands_that_are_not_real_numbers_raises(operand):
+    """Test that strings, bytes, timestamps and complex numbers, as scalars or as numpy, pyarrow or pandas
+    arrays, are rejected with a TypeError by the operators in both orders, and by ufuncs."""
+    series = _series_for_arithmetic()
+    for target in (series, series.array):
+        with pytest.raises(TypeError):
+            target + operand
+        with pytest.raises(TypeError):
+            operand * target
+    with pytest.raises(TypeError):
+        np.add(series.array, operand)
+    if isinstance(operand, pd.api.extensions.ExtensionArray):
+        string_series = pd.Series(operand, index=series.index)
+        with pytest.raises(TypeError):
+            series + string_series
+        with pytest.raises(TypeError):
+            string_series * series
+
+
 def test_arithmetic_missing_per_row_scalars_give_missing_rows():
     """Test that a missing scalar in a per-row operand makes that row missing, whether it is NaN in a numpy
     array or float Series, a null in a pyarrow array, an arrow-backed or nullable Series, or a label the
