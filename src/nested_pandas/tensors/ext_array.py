@@ -75,11 +75,6 @@ __all__ = ["TensorExtensionArray"]
 TENSOR_FORMATTING_MAX_ELEMENTS = 12
 """Tensors with more elements than this show a shape/dtype descriptor instead of their values in reprs"""
 
-MIN_ELEMENTS_PER_PIECE = 2**16
-"""Smallest average number of tensor elements per piece for which elementwise operations on chunked
-arrays are computed piece by piece. With smaller pieces the overhead of each piece, tens of microseconds,
-exceeds the cost of copying the chunks into one block, so they are combined first."""
-
 NUMERIC_AND_BOOLEAN_KINDS = "biuf"
 """Kinds of the numpy dtypes that tensors can be computed with: booleans, integers and floats. Complex
 numbers are left out because arrow has no type to store the result in."""
@@ -831,10 +826,7 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         the ``(n, *shape)`` values block, with a mask of the rows it is missing in, or None.
 
         A TensorExtensionArray operand is returned as it is, without a mask,
-        for :meth:`_apply_elementwise` to read its values and its missing
-        rows chunk by chunk. A numpy operand with one more dimension than the
-        tensors holds one entry per row, and any other operand applies to
-        every row.
+        for :meth:`_apply_elementwise` to read its values and its missing rows.
 
         ``other`` may be:
 
@@ -969,92 +961,54 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
                 f"Cannot broadcast an array of shape {shape} against tensors of shape {self.dtype.shape}"
             ) from None
 
-    def _values_block_of_rank(self, rank: int, piece: pa.Array | None = None) -> np.ndarray:
-        """The values block of the array, or of one ``piece`` of it, as tensors of the given rank.
+    def _values_block_of_rank(self, rank: int) -> np.ndarray:
+        """The values block, as tensors of the given rank.
 
         Tensors of a lower rank get leading axes of length 1, so that numpy
         broadcasting aligns the tensor shapes rather than the row axis when
         operands have tensors of different ranks.
         """
-        block = self._values_block() if piece is None else self._chunk_values_block(piece)
+        block = self._values_block()
         missing_axes = rank - self.dtype.ndim
         if missing_axes > 0:
             padded_shape = (1,) * missing_axes + self.dtype.shape
             block = block.reshape(len(block), *padded_shape)
         return block
 
-    def _aligned_pieces(self, tensors: Sequence[Self]) -> list[tuple[int, int, list[pa.Array]]] | None:  # type: ignore[name-defined] # noqa: F821
-        """Cut ``tensors``, arrays of our length, at the union of their chunk boundaries.
-
-        Gives ``(start, stop, pieces)`` for each range of rows between two
-        boundaries, with the zero-copy slice of each tensor array for these
-        rows. Operating piece by piece avoids combining the chunks, which
-        copies them.
-
-        Gives None when there is a single piece, or when the pieces are so
-        small that handling them one by one would cost more than combining
-        the chunks, see ``MIN_ELEMENTS_PER_PIECE``.
-        """
-        chunk_ends = [np.cumsum([len(chunk) for chunk in tensor._pa_array.chunks]) for tensor in tensors]
-        boundaries = np.unique(np.concatenate(chunk_ends))
-        stops = boundaries[boundaries > 0]
-        if len(stops) < 2 or len(self) * self.dtype.size < MIN_ELEMENTS_PER_PIECE * len(stops):
-            return None
-        starts = np.concatenate([[0], stops[:-1]])
-
-        # For each tensor array, the chunk each piece is in and where the piece starts in it
-        slices = []
-        for tensor, ends in zip(tensors, chunk_ends, strict=True):
-            chunk_index = np.searchsorted(ends, starts, side="right")
-            chunk_starts = np.concatenate([[0], ends[:-1]])[chunk_index]
-            slices.append((tensor._pa_array.chunks, chunk_index.tolist(), (starts - chunk_starts).tolist()))
-        return [
-            (
-                start,
-                stop,
-                [chunks[index[i]].slice(offset[i], stop - start) for chunks, index, offset in slices],
-            )
-            for i, (start, stop) in enumerate(zip(starts.tolist(), stops.tolist(), strict=True))
-        ]
-
-    def _missing_rows(self, piece: pa.Array | None = None) -> pa.BooleanArray | None:
-        """The missing rows of the array, or of one ``piece`` of it, as an arrow mask, or None if no row
-        is missing. Arrow reads the mask off the validity bitmap, without the bytes of a numpy mask."""
-        if piece is not None:
-            return piece.is_null() if piece.null_count > 0 else None
+    def _missing_rows(self) -> pa.BooleanArray | None:
+        """The missing rows as an arrow mask, or None if no row is missing. Arrow reads the mask off the
+        validity bitmap, without going through the bytes of a numpy mask."""
         if self._pa_array.null_count == 0:
             return None
         missing = self._pa_array.is_null()
         return missing.chunk(0) if missing.num_chunks == 1 else missing.combine_chunks()
 
-    def _wrap_elementwise_results(
-        self, blocks: Sequence[np.ndarray], missing_rows: Sequence[pa.BooleanArray | None]
-    ) -> Self:  # type: ignore[name-defined] # noqa: F821
-        """Wrap the numpy results of an elementwise operation, one ``(rows, *result_shape)`` block per
-        piece of the array with the arrow mask of its missing rows, as an array of one chunk per piece.
+    def _wrap_elementwise_result(self, result: np.ndarray, missing: pa.BooleanArray | None) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Wrap the ``(n, *result_shape)`` numpy result of an elementwise operation, with the arrow mask
+        of its missing rows, or None.
 
         The value type follows the numpy result, so it may differ from this
         array's: e.g. integer tensors divide to doubles. The element shape is
         the result's, and the dimension names are kept only if it is unchanged.
         The values under missing rows are kept in storage, as pyarrow does.
         """
-        first = np.asarray(blocks[0])
-        shape = first.shape[1:]
+        result = np.asarray(result)
+        if result.ndim < 2 or result.shape[0] != len(self):
+            raise ValueError(
+                f"Expected an elementwise result of shape ({len(self)}, ...), got shape {result.shape}"
+            )
+        shape = result.shape[1:]
         dim_names = self.dtype.dim_names if shape == self.dtype.shape else None
         dtype = TensorDtype(
             pa.fixed_shape_tensor(
-                pa.from_numpy_dtype(first.dtype),
+                pa.from_numpy_dtype(result.dtype),
                 list(shape),
                 dim_names=None if dim_names is None else list(dim_names),
             )
         )
-        pa_type = dtype.pyarrow_dtype
-        chunks = []
-        for block, missing in zip(blocks, missing_rows, strict=True):
-            flat = pa.array(np.ascontiguousarray(block).reshape(-1), type=dtype.value_type)
-            storage = pa.FixedSizeListArray.from_arrays(flat, dtype.size, mask=missing)
-            chunks.append(pa.ExtensionArray.from_storage(pa_type, storage))
-        return type(self)(pa.chunked_array(chunks, type=pa_type), dtype=dtype)
+        flat = pa.array(np.ascontiguousarray(result).reshape(-1), type=dtype.value_type)
+        storage = pa.FixedSizeListArray.from_arrays(flat, dtype.size, mask=missing)
+        return type(self)(storage, dtype=dtype)
 
     def _apply_elementwise(
         self, func: Callable[..., Any], operands: Sequence[Any], masks: Sequence[np.ndarray] = ()
@@ -1065,58 +1019,28 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
         A row is missing in the result if it is missing in any tensor
         operand, or in any of ``masks``, the numpy masks of the other operands.
 
-        Chunked arrays are computed piece by piece on zero-copy views of
-        their chunks, see :meth:`_aligned_pieces`, and the result has one
-        chunk per piece. Otherwise the result has a single chunk.
-
         Floating-point warnings are suppressed, so division by zero gives
         inf or nan silently, as pandas does.
         """
         operands = [self if operand is None else operand for operand in operands]
         tensors = [operand for operand in operands if isinstance(operand, TensorExtensionArray)]
         rank = max(tensor.dtype.ndim for tensor in tensors)
-        mask = np.any(masks, axis=0) if len(masks) > 0 else None
+        arrays = [
+            operand._values_block_of_rank(rank) if isinstance(operand, TensorExtensionArray) else operand
+            for operand in operands
+        ]
 
-        def compute(
-            start: int, stop: int, pieces: Sequence[pa.Array | None]
-        ) -> tuple[tuple[np.ndarray, ...], pa.BooleanArray | None]:
-            """The results of ``func`` for the rows from ``start`` to ``stop``, as a tuple of numpy
-            blocks, with the arrow mask of the rows missing in them."""
-            tensor_pieces = iter(pieces)
-            arrays = []
-            missing = None if mask is None else pa.array(mask[start:stop])
-            for operand in operands:
-                if isinstance(operand, TensorExtensionArray):
-                    piece = next(tensor_pieces)
-                    arrays.append(operand._values_block_of_rank(rank, piece))
-                    operand_missing = operand._missing_rows(piece)
-                    if operand_missing is not None:
-                        missing = operand_missing if missing is None else pc.or_(missing, operand_missing)
-                elif isinstance(operand, np.ndarray) and operand.ndim == self.dtype.ndim + 1:
-                    arrays.append(operand[start:stop])  # one entry per row
-                else:
-                    arrays.append(operand)
-            results = func(*arrays)
-            if not isinstance(results, tuple):
-                results = (results,)
-            for result in results:
-                if np.ndim(result) < 2 or np.shape(result)[0] != stop - start:
-                    raise ValueError(
-                        f"Expected an elementwise result of shape ({stop - start}, ...), "
-                        f"got shape {np.shape(result)}"
-                    )
-            return results, missing
+        missing = pa.array(np.any(masks, axis=0)) if len(masks) > 0 else None
+        for tensor in tensors:
+            tensor_missing = tensor._missing_rows()
+            if tensor_missing is not None:
+                missing = tensor_missing if missing is None else pc.or_(missing, tensor_missing)
 
-        aligned_pieces = self._aligned_pieces(tensors) or [(0, len(self), [None] * len(tensors))]
         with np.errstate(all="ignore"):
-            per_piece = [compute(start, stop, pieces) for start, stop, pieces in aligned_pieces]
-        missing_rows = [missing for _, missing in per_piece]
-        # Several outputs come from divmod, or ufuncs such as np.modf
-        outputs = tuple(
-            self._wrap_elementwise_results(blocks, missing_rows)
-            for blocks in zip(*(results for results, _ in per_piece), strict=True)
-        )
-        return outputs if len(outputs) > 1 else outputs[0]
+            result = func(*arrays)
+        if isinstance(result, tuple):  # divmod, np.modf
+            return tuple(self._wrap_elementwise_result(part, missing) for part in result)
+        return self._wrap_elementwise_result(result, missing)
 
     def _arith_method(self, other, op):
         """Apply a binary arithmetic operator, or ``divmod``, tensor by tensor.
@@ -1367,14 +1291,9 @@ class TensorExtensionArray(OpsMixin, ExtensionArray):
 
         # combine_chunks() copies even for a single chunk, so avoid it when we can
         if self._pa_array.num_chunks == 1:
-            return self._chunk_values_block(self._pa_array.chunk(0))
-        return self._chunk_values_block(self._pa_array.combine_chunks())
-
-    def _chunk_values_block(self, chunk: pa.Array) -> np.ndarray:
-        """The values block of one chunk of the array, or of a slice of one, see :meth:`_values_block`."""
-        combined = cast(pa.FixedShapeTensorArray, chunk)
-        if len(combined) == 0:
-            return np.empty((0, *self.dtype.shape), dtype=_numpy_value_dtype(self.dtype))
+            combined = cast(pa.FixedShapeTensorArray, self._pa_array.chunk(0))
+        else:
+            combined = cast(pa.FixedShapeTensorArray, self._pa_array.combine_chunks())
 
         # The flat values of exactly our rows: .values ignores a slice offset and .flatten()
         # drops null tensors, so take the window by hand.

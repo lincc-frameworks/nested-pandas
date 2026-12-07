@@ -13,7 +13,6 @@ from tensor_test_utils import TENSOR_SHAPE, tensor_stack
 
 from nested_pandas import TensorDtype
 from nested_pandas.tensors.ext_array import (
-    MIN_ELEMENTS_PER_PIECE,
     TENSOR_FORMATTING_MAX_ELEMENTS,
     TensorExtensionArray,
     _format_tensor,
@@ -1139,7 +1138,7 @@ def test_series_apply_udf_argument(array, stack):
     assert result.tolist() == [TENSOR_SHAPE] * 4
 
 
-# Elementwise operations on chunked arrays #
+# Elementwise operations on chunked and sliced arrays #
 
 
 def rechunked(array: TensorExtensionArray, lengths) -> TensorExtensionArray:
@@ -1155,12 +1154,6 @@ def assert_tensor_arrays_equal(result: TensorExtensionArray, expected: TensorExt
     assert result.dtype == expected.dtype
     assert_array_equal(result.isna(), expected.isna())
     assert_array_equal(result.to_stack(na_value=0), expected.to_stack(na_value=0))
-
-
-@pytest.fixture
-def piece_by_piece(monkeypatch):
-    """Compute elementwise operations piece by piece whatever the size of the chunks."""
-    monkeypatch.setattr("nested_pandas.tensors.ext_array.MIN_ELEMENTS_PER_PIECE", 0)
 
 
 @pytest.fixture
@@ -1184,93 +1177,31 @@ def right():
 
 
 @pytest.mark.parametrize(
-    "left_lengths,right_lengths,n_pieces",
+    "left_lengths,right_lengths",
     [
-        ([3, 5], [3, 5], 2),  # the same layout
-        ([3, 5], [8], 2),  # one side in a single chunk
-        ([8], [2, 2, 4], 3),
-        ([3, 5], [2, 4, 2], 4),  # different layouts
-        ([1, 1, 1, 5], [4, 4], 5),
-        ([0, 3, 0, 5, 0], [3, 0, 5], 2),  # empty chunks
+        ([3, 5], [3, 5]),  # the same layout
+        ([3, 5], [8]),  # one side in a single chunk
+        ([3, 5], [2, 4, 2]),  # different layouts
+        ([0, 3, 0, 5, 0], [3, 0, 5]),  # empty chunks
     ],
 )
-def test_elementwise_of_chunked_arrays(piece_by_piece, left, right, left_lengths, right_lengths, n_pieces):
-    """Test operations between chunked arrays give the single-chunk result, in one chunk per piece."""
+def test_elementwise_of_chunked_arrays(left, right, left_lengths, right_lengths):
+    """Test operations between chunked arrays, whatever their chunks, give the single-chunk result."""
     chunked_left, chunked_right = rechunked(left, left_lengths), rechunked(right, right_lengths)
 
     result = chunked_left + chunked_right
     assert_tensor_arrays_equal(result, left + right)
-    assert result.num_chunks == n_pieces
+    assert result.num_chunks == 1
     assert_array_equal(result.isna(), [False, True, True, False, False, False, True, False])
 
-    assert_tensor_arrays_equal(chunked_left / chunked_right, left / right)
+    assert_tensor_arrays_equal(chunked_left * 2, left * 2)
+    assert_tensor_arrays_equal(-chunked_left, -left)
     assert_tensor_arrays_equal(np.hypot(chunked_left, chunked_right), np.hypot(left, right))
     for part, expected in zip(divmod(chunked_right, chunked_left), divmod(right, left), strict=True):
-        assert part.num_chunks == n_pieces
         assert_tensor_arrays_equal(part, expected)
 
 
-@pytest.mark.parametrize(
-    "operand",
-    [
-        2,
-        np.float32(0.5),
-        np.arange(6.0).reshape(TENSOR_SHAPE),  # one tensor for every row
-        np.arange(3.0),  # broadcast along the last axis of every row
-        tensor_stack(range(21, 29)),  # a stack, one tensor per row
-        np.arange(8.0),  # one scalar per row
-        np.array([1.0, np.nan, 3.0, 4.0, 5.0, 6.0, 7.0, np.nan]),  # one scalar per row, with missing rows
-        pd.array([1, 2, None, 4, 5, 6, 7, 8], dtype="Int64"),
-        pa.array([1.0, 2.0, 3.0, None, 5.0, 6.0, 7.0, 8.0]),
-    ],
-)
-def test_elementwise_of_chunked_array_and_other_operands(piece_by_piece, left, operand):
-    """Test operations of a chunked array with each other kind of operand give the single-chunk result."""
-    chunked = rechunked(left, [3, 1, 4])
-    for result, expected in [(chunked * operand, left * operand), (operand - chunked, operand - left)]:
-        assert result.num_chunks == 3
-        assert_tensor_arrays_equal(result, expected)
-
-
-def test_elementwise_of_chunked_arrays_of_different_ranks(piece_by_piece, left):
-    """Test chunked operands with tensors of different ranks broadcast the tensor shapes, not the rows."""
-    vectors = TensorExtensionArray.from_stack(np.arange(24.0).reshape(8, 3))
-    chunked_left, chunked_vectors = rechunked(left, [3, 5]), rechunked(vectors, [6, 2])
-
-    for result, expected in [
-        (chunked_left + chunked_vectors, left + vectors),
-        (chunked_vectors + chunked_left, vectors + left),
-    ]:
-        assert result.num_chunks == 3
-        assert result.dtype.shape == TENSOR_SHAPE
-        assert_tensor_arrays_equal(result, expected)
-
-
-def test_unary_operators_of_chunked_array(piece_by_piece, left):
-    """Test unary operators and ufuncs of a chunked array give the single-chunk result."""
-    chunked = rechunked(left, [3, 5])
-    for result, expected in [
-        (-chunked, -left),
-        (+chunked, +left),
-        (abs(-chunked), abs(-left)),
-        (np.sqrt(chunked), np.sqrt(left)),
-    ]:
-        assert result.num_chunks == 2
-        assert_tensor_arrays_equal(result, expected)
-    for part, expected in zip(np.modf(chunked), np.modf(left), strict=True):
-        assert_tensor_arrays_equal(part, expected)
-
-
-def test_elementwise_of_chunked_boolean_and_integer_arrays(piece_by_piece):
-    """Test piece by piece operations on value types that are not read as zero-copy views."""
-    flags = TensorExtensionArray.from_stack(np.arange(16).reshape(8, 2) % 3 == 0)
-    counts = TensorExtensionArray.from_stack(np.arange(16, dtype=np.int32).reshape(8, 2))
-    result = rechunked(flags, [3, 5]) * rechunked(counts, [2, 6])
-    assert result.num_chunks == 3
-    assert_tensor_arrays_equal(result, flags * counts)
-
-
-def test_elementwise_of_sliced_arrays_with_missing_rows(piece_by_piece, left, right):
+def test_elementwise_of_sliced_arrays_with_missing_rows(left, right):
     """Test the missing rows of slices, whose arrow validity bitmaps have an offset, are those sliced."""
     expected_missing = [
         True,
@@ -1282,7 +1213,7 @@ def test_elementwise_of_sliced_arrays_with_missing_rows(piece_by_piece, left, ri
     ]  # rows 1 to 6: 1 and 6 of left, 2 and 6 of right
     for sliced_left, sliced_right in [
         (left[1:7], right[1:7]),  # single chunks with an offset
-        (rechunked(left, [3, 5])[1:7], rechunked(right, [2, 6])[1:7]),  # piece by piece
+        (rechunked(left, [3, 5])[1:7], rechunked(right, [2, 6])[1:7]),  # chunks with offsets
     ]:
         result = sliced_left + sliced_right
         assert_array_equal(result.isna(), expected_missing)
@@ -1290,19 +1221,3 @@ def test_elementwise_of_sliced_arrays_with_missing_rows(piece_by_piece, left, ri
         assert_array_equal((-sliced_left).isna(), [True, False, False, False, False, True])
         assert_array_equal((sliced_left * np.nan).isna(), [True] * 6)
         assert_array_equal((sliced_left * pd.NA).isna(), [True] * 6)
-
-
-def test_elementwise_of_small_chunks_combines_them(left, right):
-    """Test chunks too small to be worth computing piece by piece are combined: a single-chunk result."""
-    result = rechunked(left, [3, 5]) + rechunked(right, [2, 6])
-    assert result.num_chunks == 1
-    assert_tensor_arrays_equal(result, left + right)
-
-
-def test_elementwise_of_large_chunks_is_piece_by_piece():
-    """Test chunks above the size threshold are computed piece by piece, without patching it."""
-    stack = np.arange(4 * MIN_ELEMENTS_PER_PIECE, dtype=np.float64).reshape(4, MIN_ELEMENTS_PER_PIECE)
-    array = TensorExtensionArray.from_stack(stack)
-    result = rechunked(array, [1, 3]) + rechunked(array, [2, 2])
-    assert result.num_chunks == 3
-    assert_array_equal(result.to_stack(), 2 * stack)
