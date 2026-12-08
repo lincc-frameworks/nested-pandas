@@ -1057,14 +1057,14 @@ def test_dtype___from_arrow__(array, dtype, stack):
 
 
 def test___eq__(array):
-    """Test that == is not implemented yet."""
-    with pytest.raises(NotImplementedError):
+    """Test that == is not defined for tensors and raises a TypeError."""
+    with pytest.raises(TypeError, match="'eq' is not supported"):
         array == array  # noqa: B015
 
 
 def test_series___eq__(array):
-    """Test that == on a Series is not implemented yet."""
-    with pytest.raises(NotImplementedError):
+    """Test that == on a Series of tensors raises a TypeError."""
+    with pytest.raises(TypeError, match="'eq' is not supported"):
         pd.Series(array) == pd.Series(array)  # noqa: B015
 
 
@@ -1136,3 +1136,88 @@ def test_series_apply_udf_argument(array, stack):
     assert_array_equal(result.to_numpy(), stack.sum(axis=(1, 2)))
     result = pd.Series(array).map(lambda t: t.shape)
     assert result.tolist() == [TENSOR_SHAPE] * 4
+
+
+# Elementwise operations on chunked and sliced arrays #
+
+
+def rechunked(array: TensorExtensionArray, lengths) -> TensorExtensionArray:
+    """The same tensors as ``array`` in chunks of the given lengths, sliced out of a single chunk."""
+    combined = array.pa_array.combine_chunks()
+    starts = np.cumsum([0, *lengths[:-1]])
+    chunks = [combined.slice(start, length) for start, length in zip(starts, lengths, strict=True)]
+    return TensorExtensionArray(pa.chunked_array(chunks, type=combined.type), dtype=array.dtype)
+
+
+def assert_tensor_arrays_equal(result: TensorExtensionArray, expected: TensorExtensionArray) -> None:
+    """Assert two tensor arrays have the same dtype, missing rows and values in the other rows."""
+    assert result.dtype == expected.dtype
+    assert_array_equal(result.isna(), expected.isna())
+    assert_array_equal(result.to_stack(na_value=0), expected.to_stack(na_value=0))
+
+
+@pytest.fixture
+def left():
+    """Eight (2, 3) tensors in a single chunk, with rows 1 and 6 missing."""
+    mask = np.zeros(8, dtype=bool)
+    mask[[1, 6]] = True
+    stack = tensor_stack(range(1, 9))
+    dtype = TensorExtensionArray.from_stack(stack).dtype
+    return TensorExtensionArray(storage_array(stack, mask=pa.array(mask)), dtype=dtype)
+
+
+@pytest.fixture
+def right():
+    """Eight (2, 3) tensors in a single chunk, with rows 2 and 6 missing."""
+    mask = np.zeros(8, dtype=bool)
+    mask[[2, 6]] = True
+    stack = tensor_stack(range(11, 19))
+    dtype = TensorExtensionArray.from_stack(stack).dtype
+    return TensorExtensionArray(storage_array(stack, mask=pa.array(mask)), dtype=dtype)
+
+
+@pytest.mark.parametrize(
+    "left_lengths,right_lengths",
+    [
+        ([3, 5], [3, 5]),  # the same layout
+        ([3, 5], [8]),  # one side in a single chunk
+        ([3, 5], [2, 4, 2]),  # different layouts
+        ([0, 3, 0, 5, 0], [3, 0, 5]),  # empty chunks
+    ],
+)
+def test_elementwise_of_chunked_arrays(left, right, left_lengths, right_lengths):
+    """Test operations between chunked arrays, whatever their chunks, give the single-chunk result."""
+    chunked_left, chunked_right = rechunked(left, left_lengths), rechunked(right, right_lengths)
+
+    result = chunked_left + chunked_right
+    assert_tensor_arrays_equal(result, left + right)
+    assert result.num_chunks == 1
+    assert_array_equal(result.isna(), [False, True, True, False, False, False, True, False])
+
+    assert_tensor_arrays_equal(chunked_left * 2, left * 2)
+    assert_tensor_arrays_equal(-chunked_left, -left)
+    assert_tensor_arrays_equal(np.hypot(chunked_left, chunked_right), np.hypot(left, right))
+    for part, expected in zip(divmod(chunked_right, chunked_left), divmod(right, left), strict=True):
+        assert_tensor_arrays_equal(part, expected)
+
+
+def test_elementwise_of_sliced_arrays_with_missing_rows(left, right):
+    """Test the missing rows of slices, whose arrow validity bitmaps have an offset, are those sliced."""
+    expected_missing = [
+        True,
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]  # rows 1 to 6: 1 and 6 of left, 2 and 6 of right
+    for sliced_left, sliced_right in [
+        (left[1:7], right[1:7]),  # single chunks with an offset
+        (rechunked(left, [3, 5])[1:7], rechunked(right, [2, 6])[1:7]),  # chunks with offsets
+    ]:
+        result = sliced_left + sliced_right
+        assert_array_equal(result.isna(), expected_missing)
+        assert_array_equal(result.to_stack(na_value=0)[2:5], (left.to_stack() + right.to_stack())[3:6])
+        assert_array_equal((-sliced_left).isna(), [True, False, False, False, False, True])
+        assert_array_equal((sliced_left * np.nan).isna(), [True] * 6)
+        assert_array_equal((sliced_left * pd.NA).isna(), [True] * 6)

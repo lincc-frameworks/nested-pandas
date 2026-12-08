@@ -36,6 +36,7 @@
 
 from __future__ import annotations  # Self in Python 3.10
 
+import operator
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, cast
 
@@ -47,7 +48,17 @@ from numpy.typing import DTypeLike
 from pandas import Index
 from pandas._typing import InterpolateOptions
 from pandas.api.extensions import no_default
-from pandas.api.types import is_list_like, is_scalar, pandas_dtype
+from pandas.api.types import (
+    is_bool,
+    is_bool_dtype,
+    is_complex,
+    is_list_like,
+    is_number,
+    is_numeric_dtype,
+    is_scalar,
+    pandas_dtype,
+)
+from pandas.core.arraylike import OpsMixin  # type: ignore[attr-defined]
 from pandas.core.arrays import ArrowExtensionArray, ExtensionArray  # type: ignore[attr-defined]
 from pandas.core.indexers import (  # type: ignore[attr-defined]
     check_array_indexer,
@@ -63,6 +74,26 @@ __all__ = ["TensorExtensionArray"]
 
 TENSOR_FORMATTING_MAX_ELEMENTS = 12
 """Tensors with more elements than this show a shape/dtype descriptor instead of their values in reprs"""
+
+NUMERIC_AND_BOOLEAN_KINDS = "biuf"
+"""Kinds of the numpy dtypes that tensors can be computed with: booleans, integers and floats. Complex
+numbers are left out because arrow has no type to store the result in."""
+
+COMPARISON_AND_LOGICAL_UFUNCS = frozenset(
+    {
+        np.equal,
+        np.not_equal,
+        np.less,
+        np.less_equal,
+        np.greater,
+        np.greater_equal,
+        np.logical_and,
+        np.logical_or,
+        np.logical_xor,
+        np.logical_not,
+    }
+)
+"""Comparison and logical ufuncs, which raise like the comparison and logical operators do"""
 
 
 def _tensor_descriptor(value: np.ndarray) -> str:
@@ -186,13 +217,18 @@ def _tensor_to_flat(value: Any, dtype: TensorDtype) -> np.ndarray:
     return np.ascontiguousarray(array).reshape(-1)
 
 
-class TensorExtensionArray(ExtensionArray):
+class TensorExtensionArray(OpsMixin, ExtensionArray):
     """Pandas extension array for fixed-shape tensors
 
     Every element is a numpy array of the same shape and element type, stored
     as a pyarrow ``fixed_shape_tensor`` extension array. Scalar access and
     :meth:`to_stack` return read-only numpy views over the arrow buffers
     whenever possible, so no data is copied.
+
+    The arithmetic operators, the unary operators ``-``, ``+`` and ``abs``,
+    and numpy ufuncs apply tensor by tensor, with numpy broadcasting against
+    the other operand, see :meth:`_arith_method` and :meth:`__array_ufunc__`.
+    Comparison and logical operators are not defined and raise ``TypeError``.
 
     Parameters
     ----------
@@ -220,6 +256,11 @@ class TensorExtensionArray(ExtensionArray):
 
     _pa_array: pa.ChunkedArray
     _dtype: TensorDtype
+
+    # Above ExtensionArray (1000) and below Index (2000), so that an operation with another extension array
+    # on the left, such as a pandas ArrowExtensionArray of per-row scalars times this array, is deferred to
+    # this class instead of failing in the other array's operator, which has no tensor kernels.
+    __pandas_priority__ = 1500
 
     def __init__(self, values: pa.Array | pa.ChunkedArray, *, dtype: TensorDtype | None = None) -> None:
         if isinstance(values, pa.Array):
@@ -473,11 +514,6 @@ class TensorExtensionArray(ExtensionArray):
     def __iter__(self) -> Iterator[np.ndarray | Any]:
         for scalar in self._pa_array:
             yield self._scalar_to_numpy(scalar)
-
-    # We do not implement it yet: pyarrow has no equality kernel for the fixed_shape_tensor type, and
-    # ArrowExtensionArray does not implement it for its fixed_size_list storage either
-    def __eq__(self, other):  # type: ignore[override]
-        return super().__eq__(other)
 
     def to_numpy(
         self,
@@ -783,6 +819,297 @@ class TensorExtensionArray(ExtensionArray):
 
     # End of Additional magic methods #
 
+    # Arithmetic #
+
+    def _prepare_operand(self, other: Any) -> tuple[Any, np.ndarray | None]:
+        """Turn the other operand of an elementwise operation into something numpy can broadcast against
+        the ``(n, *shape)`` values block, with a mask of the rows it is missing in, or None.
+
+        A TensorExtensionArray operand is returned as it is, without a mask,
+        for :meth:`_apply_elementwise` to read its values and its missing rows.
+
+        ``other`` may be:
+
+        - a TensorExtensionArray of the same length, applied row by row,
+          with numpy broadcasting between the tensor shapes;
+        - None, pd.NA, NaN or a null pyarrow scalar, which makes every row
+          missing;
+        - a pyarrow tensor scalar, a single tensor, or any other pyarrow
+          scalar, taken as its Python value;
+        - any other real number or boolean scalar, applied to every element;
+        - a pyarrow array or chunked array, or a pandas extension array such
+          as an arrow-backed or nullable array: of a tensor type, applied as
+          a TensorExtensionArray, or of a numeric or boolean dtype, one
+          scalar per row with its missing values as missing rows, see
+          :meth:`_prepare_column_operand`;
+        - a numpy array with one more dimension than the tensors, a stack
+          of one tensor per row, which must have ``n`` rows;
+        - a 1-d numpy array of length ``n`` that is not of the tensor shape,
+          one scalar per row, with NaN as missing rows;
+        - any other numpy array with at most as many dimensions as the
+          tensors, applied to every row with numpy broadcasting from its
+          trailing axes, e.g. a single tensor of the tensor shape;
+        - an object array, list or tuple of tensors, converted with
+          :meth:`from_sequence`.
+
+        The operand is ``NotImplemented`` for any other kind of value, and for
+        scalars and arrays that are not real numbers or booleans, such as
+        strings, whether numpy, pyarrow or pandas ones, so that these give a
+        ``TypeError``.
+
+        Raises
+        ------
+        ValueError
+            If a stack, per-row array or TensorExtensionArray does not have
+            ``n`` rows, or if a numpy array cannot broadcast against the tensors.
+        """
+        if isinstance(other, TensorExtensionArray):
+            self._check_length(len(other))
+            self._check_broadcast(other.dtype.shape)
+            return other, None
+        if _is_na(other):
+            return np.nan, np.ones(len(self), dtype=bool)
+        if isinstance(other, pa.Scalar):
+            if isinstance(other.type, pa.FixedShapeTensorType):
+                return self._prepare_operand(_tensor_scalar_to_numpy(other))
+            return self._prepare_operand(other.as_py())
+        if isinstance(other, pa.Array | pa.ChunkedArray):
+            other = ArrowExtensionArray(other)
+        if isinstance(other, ExtensionArray):
+            return self._prepare_column_operand(other)
+        if is_scalar(other):
+            # Only real numbers and booleans, not e.g. strings, timestamps or complex numbers
+            is_real = (is_number(other) and not is_complex(other)) or is_bool(other)
+            return (other, None) if is_real else (NotImplemented, None)
+        if isinstance(other, list | tuple):
+            other = np.asarray(other)
+        if not isinstance(other, np.ndarray):
+            return NotImplemented, None
+        if other.dtype == np.object_:
+            if any(isinstance(value, str | bytes) for value in other.flat):
+                # Strings held as objects, which is also how pandas passes its string arrays to ufuncs
+                return NotImplemented, None
+            return self._prepare_operand(type(self)._from_sequence(other, dtype=self.dtype))
+        if other.dtype.kind not in NUMERIC_AND_BOOLEAN_KINDS:
+            return NotImplemented, None  # e.g. numpy strings ("<U"), bytes, datetimes or complex
+
+        n, ndim = len(self), self.dtype.ndim
+        if other.ndim == ndim + 1:
+            self._check_length(other.shape[0])
+            self._check_broadcast(other.shape[1:])
+            return other, None
+        if other.ndim == 1 and other.shape != self.dtype.shape and other.shape[0] == n:
+            return self._per_row_operand(other, np.isnan(other) if other.dtype.kind == "f" else None)
+        if other.ndim <= ndim:
+            self._check_broadcast(other.shape)
+            return other, None
+        raise ValueError(
+            f"Cannot broadcast an array of shape {other.shape} against tensors of shape {self.dtype.shape}"
+        )
+
+    def _prepare_column_operand(self, other: ExtensionArray) -> tuple[Any, np.ndarray | None]:
+        """Prepare a pandas extension array operand, see :meth:`_prepare_operand`.
+
+        An arrow-backed array of a tensor type is applied as a
+        TensorExtensionArray. An array of a numeric or boolean dtype with a
+        non-object numpy dtype, as pandas' nullable and arrow-backed arrays
+        have, is a column, one scalar per row, whose missing values make the
+        rows missing. Any other array is ``NotImplemented``.
+        """
+        dtype = other.dtype
+        if (
+            isinstance(other, ArrowExtensionArray)
+            and isinstance(dtype, pd.ArrowDtype)
+            and isinstance(dtype.pyarrow_dtype, pa.FixedShapeTensorType)
+        ):
+            return self._prepare_operand(type(self)(other.__arrow_array__(), dtype=TensorDtype(dtype)))
+        # Only columns of numbers or booleans that numpy holds natively. This leaves out strings and
+        # timestamps, which have a numpy dtype but are not numeric, decimals, which are numeric but
+        # objects in numpy, and dtypes without a numpy dtype at all, such as pandas' own strings.
+        numpy_dtype = getattr(dtype, "numpy_dtype", None)
+        is_number_column = is_numeric_dtype(dtype) or is_bool_dtype(dtype)
+        if not is_number_column or numpy_dtype is None or numpy_dtype == np.object_:
+            return NotImplemented, None
+        self._check_length(len(other))
+        mask = np.asarray(other.isna(), dtype=bool)
+        # Integer and boolean numpy arrays cannot hold a missing value, so to_numpy() needs something to
+        # put there. It is only a placeholder: the rows of `mask` are missing in the result whatever
+        # is computed for them, and floating-point warnings are off, so dividing by it is harmless.
+        placeholder = False if is_bool_dtype(dtype) else 0
+        values = other.to_numpy(dtype=numpy_dtype, na_value=placeholder)
+        return self._per_row_operand(values, mask)
+
+    def _per_row_operand(
+        self, values: np.ndarray, mask: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Shape a column of ``n`` scalars to broadcast one per row, with its mask of missing rows, or None
+        if no row is missing."""
+        values = values.reshape((len(self), *(1,) * self.dtype.ndim))
+        return values, mask if mask is not None and mask.any() else None
+
+    def _check_length(self, length: int) -> None:
+        """Raise a ValueError if a per-row operand does not have one entry per row."""
+        if length != len(self):
+            raise ValueError(f"Lengths must match: {len(self)} != {length}")
+
+    def _check_broadcast(self, shape: tuple[int, ...]) -> None:
+        """Raise a ValueError naming both shapes if tensors of ``shape`` cannot broadcast against ours."""
+        try:
+            np.broadcast_shapes(self.dtype.shape, shape)
+        except ValueError:
+            raise ValueError(
+                f"Cannot broadcast an array of shape {shape} against tensors of shape {self.dtype.shape}"
+            ) from None
+
+    def _values_block_of_rank(self, rank: int) -> np.ndarray:
+        """The values block, as tensors of the given rank.
+
+        Tensors of a lower rank get leading axes of length 1, so that numpy
+        broadcasting aligns the tensor shapes rather than the row axis when
+        operands have tensors of different ranks.
+        """
+        block = self._values_block()
+        missing_axes = rank - self.dtype.ndim
+        if missing_axes > 0:
+            padded_shape = (1,) * missing_axes + self.dtype.shape
+            block = block.reshape(len(block), *padded_shape)
+        return block
+
+    def _missing_rows(self) -> pa.BooleanArray | None:
+        """The missing rows as an arrow mask, or None if no row is missing. Arrow reads the mask off the
+        validity bitmap, without going through the bytes of a numpy mask."""
+        if self._pa_array.null_count == 0:
+            return None
+        missing = self._pa_array.is_null()
+        return missing.chunk(0) if missing.num_chunks == 1 else missing.combine_chunks()
+
+    def _wrap_elementwise_result(self, result: np.ndarray, missing: pa.BooleanArray | None) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Wrap the ``(n, *result_shape)`` numpy result of an elementwise operation, with the arrow mask
+        of its missing rows, or None.
+
+        The value type follows the numpy result, so it may differ from this
+        array's: e.g. integer tensors divide to doubles. The element shape is
+        the result's, and the dimension names are kept only if it is unchanged.
+        The values under missing rows are kept in storage, as pyarrow does.
+        """
+        result = np.asarray(result)
+        if result.ndim < 2 or result.shape[0] != len(self):
+            raise ValueError(
+                f"Expected an elementwise result of shape ({len(self)}, ...), got shape {result.shape}"
+            )
+        shape = result.shape[1:]
+        dim_names = self.dtype.dim_names if shape == self.dtype.shape else None
+        dtype = TensorDtype(
+            pa.fixed_shape_tensor(
+                pa.from_numpy_dtype(result.dtype),
+                list(shape),
+                dim_names=None if dim_names is None else list(dim_names),
+            )
+        )
+        flat = pa.array(np.ascontiguousarray(result).reshape(-1), type=dtype.value_type)
+        storage = pa.FixedSizeListArray.from_arrays(flat, dtype.size, mask=missing)
+        return type(self)(storage, dtype=dtype)
+
+    def _apply_elementwise(
+        self, func: Callable[..., Any], operands: Sequence[Any], masks: Sequence[np.ndarray] = ()
+    ) -> Self | tuple[Self, ...]:  # type: ignore[name-defined] # noqa: F821
+        """Call ``func`` on the prepared ``operands``, in which None stands for this array, and wrap its
+        result, or each result of a tuple.
+
+        A row is missing in the result if it is missing in any tensor
+        operand, or in any of ``masks``, the numpy masks of the other operands.
+
+        Floating-point warnings are suppressed, so division by zero gives
+        inf or nan silently, as pandas does.
+        """
+        operands = [self if operand is None else operand for operand in operands]
+        tensors = [operand for operand in operands if isinstance(operand, TensorExtensionArray)]
+        rank = max(tensor.dtype.ndim for tensor in tensors)
+        arrays = [
+            operand._values_block_of_rank(rank) if isinstance(operand, TensorExtensionArray) else operand
+            for operand in operands
+        ]
+
+        missing = pa.array(np.any(masks, axis=0)) if len(masks) > 0 else None
+        for tensor in tensors:
+            tensor_missing = tensor._missing_rows()
+            if tensor_missing is not None:
+                missing = tensor_missing if missing is None else pc.or_(missing, tensor_missing)
+
+        with np.errstate(all="ignore"):
+            result = func(*arrays)
+        if isinstance(result, tuple):  # divmod, np.modf
+            return tuple(self._wrap_elementwise_result(part, missing) for part in result)
+        return self._wrap_elementwise_result(result, missing)
+
+    def _arith_method(self, other, op):
+        """Apply a binary arithmetic operator, or ``divmod``, tensor by tensor.
+
+        See :meth:`_prepare_operand` for the supported ``other`` operands.
+        Rows missing in either operand are missing in the result. The values
+        follow numpy, including the result dtype.
+        """
+        right, right_mask = self._prepare_operand(other)
+        if right is NotImplemented:
+            return NotImplemented
+        return self._apply_elementwise(op, [None, right], [] if right_mask is None else [right_mask])
+
+    def _cmp_method(self, other, op):
+        """Comparison operators are not defined for tensors and raise ``TypeError``."""
+        raise TypeError(
+            f"'{op.__name__}' is not supported between tensors: comparison operators are not defined "
+            "for TensorExtensionArray"
+        )
+
+    def _logical_method(self, other, op):
+        """Logical operators are not defined for tensors and raise ``TypeError``."""
+        raise TypeError(
+            f"'{op.__name__}' is not supported between tensors: logical operators are not defined "
+            "for TensorExtensionArray"
+        )
+
+    def __neg__(self) -> Self:  # type: ignore[name-defined] # noqa: F821
+        return self._apply_elementwise(operator.neg, [None])
+
+    def __pos__(self) -> Self:  # type: ignore[name-defined] # noqa: F821
+        return self._apply_elementwise(operator.pos, [None])
+
+    def __abs__(self) -> Self:  # type: ignore[name-defined] # noqa: F821
+        return self._apply_elementwise(np.abs, [None])
+
+    def __array_ufunc__(self, ufunc: np.ufunc, method: str, *inputs, **kwargs):
+        """Apply an elementwise numpy ufunc, such as ``np.sqrt`` or ``np.minimum``, tensor by tensor.
+
+        Only plain calls are supported, not reductions or other ufunc
+        methods, nor the ``out`` argument or a ``where`` mask. The other inputs
+        follow :meth:`_prepare_operand`, and rows missing in any input are
+        missing in the result. Ufuncs with several outputs, such as
+        ``np.modf``, give a tuple of arrays. The comparison and logical
+        ufuncs raise ``TypeError``, like the operators.
+        """
+        if method != "__call__" or kwargs.get("out") is not None or kwargs.get("where", True) is not True:
+            return NotImplemented
+        if ufunc in COMPARISON_AND_LOGICAL_UFUNCS:
+            raise TypeError(
+                f"'{ufunc.__name__}' is not supported for tensors: comparison and logical operations are "
+                "not defined for TensorExtensionArray"
+            )
+        operands: list[Any] = []
+        masks: list[np.ndarray] = []
+        for value in inputs:
+            if value is self:
+                operands.append(None)
+                continue
+            operand, mask = self._prepare_operand(value)
+            if operand is NotImplemented:
+                return NotImplemented
+            operands.append(operand)
+            if mask is not None:
+                masks.append(mask)
+        return self._apply_elementwise(lambda *arrays: ufunc(*arrays, **kwargs), operands, masks)
+
+    # End of Arithmetic #
+
     @staticmethod
     def _scalar_to_numpy(scalar: pa.Scalar, na_value: Any = pd.NA) -> np.ndarray | Any:
         """Convert a tensor scalar to a read-only numpy view, or to na_value if it is null."""
@@ -901,8 +1228,24 @@ class TensorExtensionArray(ExtensionArray):
         elif stack.shape[1:] != dtype.shape:
             raise ValueError(f"Expected a stack of tensors of shape {dtype.shape}, got {stack.shape[1:]}")
 
-        flat = (np.array(stack, order="C") if copy else np.ascontiguousarray(stack)).reshape(-1)
-        storage = pa.FixedSizeListArray.from_arrays(pa.array(flat, type=dtype.value_type), dtype.size)
+        stack = np.array(stack, order="C") if copy else np.ascontiguousarray(stack)
+        return cls._from_stack_masked(stack, dtype=dtype)
+
+    @classmethod
+    def _from_stack_masked(
+        cls, stack: np.ndarray, *, dtype: TensorDtype, mask: np.ndarray | None = None
+    ) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Wrap a ``(n, *dtype.shape)`` numpy array, marking the rows where ``mask`` is True as missing.
+
+        The values under missing rows are kept in storage, as pyarrow does.
+        A C-contiguous ``stack`` of the dtype's value type is wrapped without
+        copying.
+        """
+        flat = np.ascontiguousarray(stack).reshape(-1)
+        pa_mask = pa.array(mask) if mask is not None and mask.any() else None
+        storage = pa.FixedSizeListArray.from_arrays(
+            pa.array(flat, type=dtype.value_type), dtype.size, mask=pa_mask
+        )
         return cls(storage, dtype=dtype)
 
     def to_stack(self, na_value: Any = np.nan) -> np.ndarray:
@@ -957,6 +1300,14 @@ class TensorExtensionArray(ExtensionArray):
         storage = combined.storage
         size = self.dtype.size
         values = storage.values.slice(storage.offset * size, len(storage) * size)
+        if pa.types.is_boolean(self.dtype.value_type):
+            # to_tensor() rejects boolean tensors, and arrow bit-packs booleans so there is no zero-copy
+            # view anyway. Null elements can only be under missing tensors, see _check_no_missing_elements.
+            return (
+                values.fill_null(False)
+                .to_numpy(zero_copy_only=False)
+                .reshape(len(storage), *self.dtype.shape)
+            )
         if values.null_count == 0:
             # allow_nulls leaves the null tensors undefined instead of rejecting them (pyarrow 26+)
             return combined.to_tensor(allow_nulls=True).to_numpy()
