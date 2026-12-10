@@ -222,6 +222,55 @@ def test_common_dtype():
     assert dtype._get_common_dtype([dtype, pd.ArrowDtype(pa.int64())]) is None
 
 
+def _nested_series(dtype, index):
+    """A two-row series of ``dtype``, each element a two-row dataframe of ones."""
+    element = pd.DataFrame(dict.fromkeys(dtype.column_dtypes, [1, 1]))
+    return pd.Series([element, element], index=index, dtype=dtype)
+
+
+@pytest.mark.parametrize(
+    "other_columns",
+    [
+        {"a": pa.float64()},  # another type for the same column
+        {"a": pa.int64(), "b": pa.float64()},  # other columns
+    ],
+)
+def test_concat_of_different_nested_dtypes_raises(other_columns):
+    """Concatenating nested columns of different dtypes raises, rather than giving an object column."""
+    left = _nested_series(NestedDtype.from_columns({"a": pa.int64()}), [0, 1])
+    right = _nested_series(NestedDtype.from_columns(other_columns), [2, 3])
+    with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes"):
+        pd.concat([left, right])
+    with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes"):
+        pd.concat([NestedFrame({"n": left}), NestedFrame({"n": right})])
+
+    # Casting to one dtype first is the way to do it
+    if list(other_columns) == ["a"]:
+        result = pd.concat([left.astype(right.dtype), right])
+        assert result.dtype == right.dtype
+        assert len(result) == 4
+
+
+def test_concat_of_same_nested_dtype_and_with_other_dtypes():
+    """Concatenation still works for one nested dtype, and falls back to object with other dtypes."""
+    dtype = NestedDtype.from_columns({"a": pa.int64()})
+    left, right = _nested_series(dtype, [0, 1]), _nested_series(dtype, [2, 3])
+    assert pd.concat([left, right]).dtype == dtype
+    assert pd.concat([left, pd.Series([1, 2])]).dtype == object
+
+
+def test_row_of_frame_with_different_nested_dtypes():
+    """Taking a row of a frame with nested columns of different dtypes is not a concatenation."""
+    first = _nested_series(NestedDtype.from_columns({"a": pa.int64()}), [0, 1])
+    second = _nested_series(NestedDtype.from_columns({"t": pa.float64(), "f": pa.float64()}), [0, 1])
+    nf = NestedFrame({"n1": first, "n2": second})
+    row = nf.iloc[0]
+    assert row.dtype == object
+    assert list(row["n1"].columns) == ["a"] and list(row["n2"].columns) == ["t", "f"]
+    assert nf.loc[1].dtype == object
+    assert len(nf.stack()) == 4
+
+
 def test_construct_array_type():
     """Test that NestedDtype.construct_array_type() returns NestedExtensionArray."""
     assert NestedDtype.construct_array_type() is NestedExtensionArray

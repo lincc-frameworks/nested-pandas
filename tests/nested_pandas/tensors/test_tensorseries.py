@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+from pandas.compat import CHAINED_WARNING_DISABLED
 from tensor_test_utils import TENSOR_SHAPE, tensor, tensor_stack
 
 from nested_pandas import NestedFrame, TensorDtype, TensorSeries
@@ -91,8 +92,8 @@ def _non_tensor_series(data=(1.0, 2.0, 3.0, np.nan)) -> TensorSeries:
     """A TensorSeries holding ``data`` of another dtype, built around the constructor's TypeError.
 
     The constructor rejects such data and the results of operations fall back to a plain Series, but pandas
-    can still leave a TensorSeries holding another dtype by modifying it in place (enlarging it with a new
-    label does so under pandas 3.0, while 3.1 keeps the tensor dtype), so the tests build one directly.
+    can still leave a TensorSeries holding another dtype by modifying it in place, so the tests build one
+    directly.
     """
     series = TensorSeries.__new__(TensorSeries)
     pd.Series.__init__(series, list(data))
@@ -944,3 +945,27 @@ def test_nestedframe_set_column_from_other_arrays_is_unchanged(frame_with_tensor
 
     with pytest.raises(ValueError, match="Length of values"):
         nf["short"] = tensor_stack([0, 1])
+
+
+def _chained_tensor_setitem(nf):
+    nf["img"][11] = tensor(9)
+
+
+def _chained_tensor_loc(nf):
+    nf["img"].loc[11] = tensor(9)
+
+
+@pytest.mark.skipif(CHAINED_WARNING_DISABLED, reason="pandas cannot detect chained assignment here")
+@pytest.mark.parametrize("assign", [_chained_tensor_setitem, _chained_tensor_loc])
+def test_chained_assignment_to_tensor_column_warns(frame_with_tensors, assign):
+    """Assigning into the temporary Series of a tensor column warns, and leaves the frame unchanged."""
+    nf = frame_with_tensors
+    with pytest.warns(pd.errors.ChainedAssignmentError):
+        assign(nf)
+    np.testing.assert_array_equal(nf["img"].to_stack(), tensor_stack([0, 1, 2]))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pd.errors.ChainedAssignmentError)
+        series = nf["img"]
+        series[11] = tensor(9)
+        series.loc[12] = tensor(8)

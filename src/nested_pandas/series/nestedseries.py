@@ -1,11 +1,19 @@
+import sys
 from functools import wraps
 from typing import Any
 
 import pandas as pd
 from pandas.api.extensions import no_default
-from pandas.api.types import is_scalar
 
-from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
+from nested_pandas._indexing import (
+    CHAINED_WARNING_DISABLED,
+    REF_COUNT,
+    ValueWrappingILocIndexer,
+    ValueWrappingLocIndexer,
+    is_local_in_caller_frame,
+    is_setitem_syntax_in_caller_frame,
+    warn_chained_assignment,
+)
 from nested_pandas.series.dtype import NestedDtype
 
 __all__ = ["NestedSeries"]
@@ -23,23 +31,6 @@ def nested_only(func):
         return result
 
     return wrapper
-
-
-class _NestedSeriesLocIndexer(ValueWrappingLocIndexer):
-    """``.loc`` of a NestedSeries, see :attr:`NestedSeries.loc`."""
-
-    def __setitem__(self, key, value) -> None:  # type: ignore[misc]
-        series = self.obj
-        element = series._wrap_nested_value(value, mappings=True)
-        if element is not value and is_scalar(key) and key not in series.index:
-            # A new label enlarges the series. pandas 3.0 would do it through an object series,
-            # so append the element ourselves.
-            new_row = pd.Series(
-                series.array._from_sequence([element], dtype=series.dtype), index=[key], name=series.name
-            )
-            series._update_inplace(pd.concat([pd.Series(series), new_row]))
-            return
-        super().__setitem__(key, element)
 
 
 class NestedSeries(pd.Series):
@@ -75,10 +66,10 @@ class NestedSeries(pd.Series):
         return self._wrap_nested_value(value, mappings=True)
 
     @property
-    def loc(self) -> _NestedSeriesLocIndexer:
+    def loc(self) -> ValueWrappingLocIndexer:
         """Label-based indexer, see :attr:`pandas.Series.loc`. A DataFrame is assigned as one element to
         each selected row."""
-        return _NestedSeriesLocIndexer("loc", self)
+        return ValueWrappingLocIndexer("loc", self)
 
     @property
     def iloc(self) -> ValueWrappingILocIndexer:
@@ -155,6 +146,13 @@ class NestedSeries(pd.Series):
 
     def __setitem__(self, key, value):
         """Equip setitem with ability to handle nested data."""
+        if (
+            not CHAINED_WARNING_DISABLED
+            and sys.getrefcount(self) <= REF_COUNT
+            and not is_local_in_caller_frame(self)
+            and is_setitem_syntax_in_caller_frame()
+        ):
+            warn_chained_assignment()  # pandas' own check, see nested_pandas._indexing
         # Pure pandas Series behavior if not a NestedDtype
         if not isinstance(self.dtype, NestedDtype):
             return super().__setitem__(key, value)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import sys
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -20,7 +21,15 @@ from pandas.core.dtypes.common import is_bool_dtype
 from pandas.core.dtypes.inference import is_list_like
 from upath import UPath
 
-from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
+from nested_pandas._indexing import (
+    CHAINED_WARNING_DISABLED,
+    REF_COUNT,
+    ValueWrappingILocIndexer,
+    ValueWrappingLocIndexer,
+    is_local_in_caller_frame,
+    is_setitem_syntax_in_caller_frame,
+    warn_chained_assignment,
+)
 from nested_pandas.display import MAX_RENDERED, CappedColumnFormatter
 from nested_pandas.nestedframe.expr import (
     _identify_aliases,
@@ -507,6 +516,13 @@ class NestedFrame(pd.DataFrame):
     def __setitem__(self, key, value):
         """Custom __setitem__ for NestedFrame: auto-nest DataFrame assignment to new columns, and store
         a numpy stack of one tensor per row, an array of shape ``(n, *shape)``, as a tensor column."""
+        if (
+            not CHAINED_WARNING_DISABLED
+            and sys.getrefcount(self) <= REF_COUNT
+            and not is_local_in_caller_frame(self)
+            and is_setitem_syntax_in_caller_frame()
+        ):
+            warn_chained_assignment()  # pandas' own check, see nested_pandas._indexing
         # If assigning a DataFrame to a new column, auto-nest it
 
         # Special handling paths for assignment of dataframes to nested columns

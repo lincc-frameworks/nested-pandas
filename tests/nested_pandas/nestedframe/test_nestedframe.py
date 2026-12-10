@@ -1,4 +1,5 @@
 import re
+import warnings
 from collections import OrderedDict
 
 import numpy as np
@@ -6,6 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from numba import njit
+from pandas.compat import CHAINED_WARNING_DISABLED
 from pandas.testing import assert_frame_equal, assert_index_equal
 
 from nested_pandas import NestedDtype, NestedFrame
@@ -2968,6 +2970,18 @@ def test_assign_element_to_nested_cells(frame_with_missing_nested, assign, expec
     assert _first_nested_values(nf) == expected
 
 
+def test_assign_element_to_no_nested_cells(frame_with_missing_nested):
+    """Assigning with a mask that matches no rows, or an empty slice, leaves the frame as it is."""
+    nf = frame_with_missing_nested
+    nf.loc[nf["a"] > 5, "nested"] = pd.DataFrame({"c": [9]})
+    nf.iloc[[], 1] = pd.DataFrame({"c": [9]})
+    nf.loc[nf["a"] > 5, "nested"] = None
+    series = nf["nested"]
+    series[5:7] = pd.DataFrame({"c": [9]})
+    series.loc[series.index > 100] = {"c": [9]}
+    assert _first_nested_values(nf) == [0, None, 2]
+
+
 def test_assign_element_to_nested_cells_raises_for_other_columns(frame_with_missing_nested):
     """A DataFrame whose columns are not those of the nested column raises, and changes nothing."""
     nf = frame_with_missing_nested
@@ -3020,3 +3034,77 @@ def test_operations_comparing_base_columns_still_work(frame_with_missing_nested)
     assert len(nf.drop_duplicates(subset="a")) == 3
     assert nf.groupby("a").size().tolist() == [1, 1, 1]
     assert len(nf.merge(nf[["a"]], on="a")) == 3
+
+
+chained_assignment_warning = pytest.mark.skipif(
+    CHAINED_WARNING_DISABLED, reason="pandas cannot detect chained assignment on this interpreter"
+)
+
+
+def _chained_nested_setitem(nf):
+    nf["nested"][11] = pd.DataFrame({"c": [9]})
+
+
+def _chained_nested_loc(nf):
+    nf["nested"].loc[11] = pd.DataFrame({"c": [9]})
+
+
+def _chained_nested_loc_new_label(nf):
+    nf["nested"].loc[13] = pd.DataFrame({"c": [9]})
+
+
+def _chained_nested_iloc(nf):
+    nf["nested"].iloc[1] = pd.DataFrame({"c": [9]})
+
+
+def _chained_nested_subcolumn(nf):
+    nf["nested"]["c"] = [5, 5, 6, 6]
+
+
+def _chained_base_column(nf):
+    nf["a"][11] = 5
+
+
+def _chained_frame(nf):
+    nf[["a", "nested"]]["a"] = 5
+
+
+@chained_assignment_warning
+@pytest.mark.parametrize(
+    "assign",
+    [
+        _chained_nested_setitem,
+        _chained_nested_loc,
+        _chained_nested_loc_new_label,
+        _chained_nested_iloc,
+        _chained_nested_subcolumn,
+        _chained_base_column,
+        _chained_frame,
+    ],
+)
+def test_chained_assignment_warns(frame_with_missing_nested, assign):
+    """Assigning into a temporary Series or frame warns, as in pandas, and leaves the frame unchanged."""
+    nf = frame_with_missing_nested
+    with pytest.warns(pd.errors.ChainedAssignmentError):
+        assign(nf)
+    assert _first_nested_values(nf) == [0, None, 2]
+    assert nf["a"].tolist() == [1, 2, 3]
+
+
+def test_assignment_to_named_objects_does_not_warn(frame_with_missing_nested):
+    """Assigning into a Series or frame that has a name is not chained assignment."""
+    nf = frame_with_missing_nested
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pd.errors.ChainedAssignmentError)
+        series = nf["nested"]
+        series[11] = pd.DataFrame({"c": [9]})
+        series.loc[12] = pd.DataFrame({"c": [8]})
+        series.iloc[0] = pd.DataFrame({"c": [7]})
+        series.loc[13] = pd.DataFrame({"c": [6]})
+        series["c"] = [1, 2, 3, 4]
+        nf["b"] = 1
+        nf["nested.d"] = nf["nested.c"] * 2
+        nf.loc[11, "nested"] = pd.DataFrame({"c": [5], "d": [5]})
+        subset = nf[["a", "nested"]]
+        subset["a"] = 5
+    assert _first_nested_values(nf) == [0, 5, 2]
