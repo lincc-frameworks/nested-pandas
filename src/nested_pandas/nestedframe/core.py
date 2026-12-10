@@ -37,7 +37,7 @@ from nested_pandas.nestedframe.expr import (
     _SeriesFromNest,
     _subexprs_by_nest,
 )
-from nested_pandas.series.dtype import NestedDtype
+from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
 from nested_pandas.series.ext_array import NestedExtensionArray
 from nested_pandas.series.nestedseries import NestedSeries
 from nested_pandas.series.packer import pack, pack_lists, pack_sorted_df_into_struct
@@ -2718,6 +2718,33 @@ class NestedFrame(pd.DataFrame):
         # https://github.com/apache/arrow/issues/43838
         # Dropping the schema-level metadata directly achieves the same goal safely.
         return table.replace_schema_metadata(None)
+
+    def to_json(self, path_or_buf=None, *, orient=None, **kwargs):
+        """Convert the frame to a JSON string, see :meth:`pandas.DataFrame.to_json`.
+
+        A frame with nested columns is written with ``orient="table"``, the
+        only format that ``pandas.read_json(..., orient="table")`` reads back
+        with its nested columns. Asking for another ``orient`` raises a
+        ``ValueError``. This works for nested columns of simple types: with
+        sub-columns such as lists or timestamps with a time zone, the data is
+        written in full but is read back as objects. As for any column,
+        floats are written with ``double_precision`` digits, 10 by default.
+
+        Frames without nested columns are written as in pandas.
+
+        Examples
+        --------
+        >>> import io
+        >>> import pandas as pd
+        >>> from nested_pandas.datasets import generate_data
+        >>> nf = generate_data(3, 2, seed=1)
+        >>> restored = pd.read_json(io.StringIO(nf.to_json()), orient="table")
+        >>> restored["nested"].dtype
+        nested<t: [double], flux: [double], flux_error: [double], band: [large_string]>
+        """
+        if len(self.nested_columns) > 0:
+            orient = table_orient_for_nested(orient)
+        return super().to_json(path_or_buf, orient=orient, **kwargs)
 
     def to_parquet(
         self, path: str | Path | UPath, *, list_struct: bool = False, large_list: bool = False, **kwargs
