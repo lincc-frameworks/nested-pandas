@@ -1,6 +1,7 @@
 # typing.Self and "|" union syntax don't exist in Python 3.9
 from __future__ import annotations
 
+import html
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -41,8 +42,11 @@ pd.set_option("display.min_rows", 5)
 
 def _nested_cell_html(chunk: pd.DataFrame | None, header: bool = True) -> str:
     """HTML for one cell of a nested column: a small single-row dataframe with a "+N rows" footer."""
-    # If the chunk is None or empty, return None (displayed same as Null)
-    if chunk is None or len(chunk) == 0:
+    # A missing cell, which is pd.NA, is shown as pandas shows NA in HTML
+    if chunk is None or chunk is pd.NA:
+        return html.escape(str(pd.NA))
+    # An empty chunk is shown as None
+    if len(chunk) == 0:
         return "None"
     n_rows = len(chunk)
 
@@ -611,7 +615,7 @@ class NestedFrame(pd.DataFrame):
         1 4              [{c: 1}]
         2 4  [{c: 2}; …] (2 rows)
           5              [{c: 4}]
-        3 6                  None
+        3 6                  <NA>
         """
         # Add sources to objects
         packed = pack(obj, name=name, on=on, dtype=dtype)
@@ -1836,11 +1840,11 @@ class NestedFrame(pd.DataFrame):
         >>> nf = nf.query("nested.t > 19")
         >>> nf
                   a         b                                             nested
-        0  0.417022  0.184677                                               None
+        0  0.417022  0.184677                                               <NA>
         1  0.720324  0.372520  [{t: 19.365232, flux: 90.85955, flux_error: 1....
         2  0.000114  0.691121  [{t: 19.157791, flux: 14.672857, flux_error: 1...
-        3  0.302333  0.793535                                               None
-        4  0.146756  1.077633                                               None
+        3  0.302333  0.793535                                               <NA>
+        4  0.146756  1.077633                                               <NA>
 
 
         >>> # dropna removes rows with those emptied dataframes

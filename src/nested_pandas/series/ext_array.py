@@ -303,12 +303,12 @@ class NestedExtensionArray(ExtensionArray):
 
         if isinstance(item, np.ndarray):
             if len(item) == 0:
-                return type(self)(pa.chunked_array([], type=self.dtype.pyarrow_dtype), validate=False)
+                return self._wrap_selection(pa.chunked_array([], type=self.dtype.pyarrow_dtype))
             pa_item = pa.array(item)
             if item.dtype.kind in "iu":
-                return type(self)(self.struct_array.take(pa_item), validate=False)
+                return self._wrap_selection(self.struct_array.take(pa_item))
             if item.dtype.kind == "b":
-                return type(self)(self.struct_array.filter(pa_item), validate=False)
+                return self._wrap_selection(self.struct_array.filter(pa_item))
             # It should be covered by check_array_indexer above
             raise IndexError(
                 "Only integers, slices and integer or boolean arrays are valid indices."
@@ -320,16 +320,32 @@ class NestedExtensionArray(ExtensionArray):
         if item is Ellipsis:
             item = slice(None)
 
+        if not isinstance(item, int | np.integer | slice):
+            raise IndexError(
+                "only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or "
+                "boolean arrays are valid indices"
+            )
+
         scalar_or_array = self.struct_array[item]
         if isinstance(scalar_or_array, pa.StructScalar):
-            return self._convert_struct_scalar_to_df(scalar_or_array, copy=False)
+            return self._convert_struct_scalar_to_df(
+                scalar_or_array, copy=False, na_value=self.dtype.na_value
+            )
         # Logically, it must be a pa.ChunkedArray if it is not a scalar
-        pa_array = cast(pa.ChunkedArray, scalar_or_array)
-        return type(self)(pa_array, validate=False)
+        return self._wrap_selection(cast(pa.ChunkedArray, scalar_or_array))
+
+    def _wrap_selection(self, pa_array: pa.ChunkedArray) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Wrap a selection from this array, carrying over the read-only flag."""
+        result = type(self)(pa_array, validate=False)
+        result._readonly = self._readonly
+        return result
 
     def __setitem__(self, key, value) -> None:
         # TODO: optimize for many chunk_lens
         # https://github.com/lincc-frameworks/nested-pandas/issues/53
+
+        if self._readonly:
+            raise ValueError("Cannot modify read-only array")
 
         key = check_array_indexer(self, key)
 
@@ -344,14 +360,22 @@ class NestedExtensionArray(ExtensionArray):
         if len(key) == 0:
             return
 
-        argsort: np.ndarray | None = None
+        # For integer keys, `value_index` maps each set position (in mask order) to the element
+        # of a sequence `value` to take. With duplicate keys the first one wins, as in pandas'
+        # ArrowExtensionArray (pandas GH#58530).
+        value_index: np.ndarray | None = None
         if key.dtype.kind in "iu":
-            _, argsort = np.unique(key, return_index=True)
+            key = np.where(key < 0, key + len(self), key)
+            if key.min() < 0 or key.max() >= len(self):
+                raise IndexError("index out of bounds")
+            _, value_index = np.unique(key, return_index=True)
             np_mask = np.zeros(len(self), dtype=np.bool_)
             np_mask[key] = True
             pa_mask = pa.array(np_mask)
+            n_values = len(key)
         elif key.dtype.kind == "b":
             pa_mask = pa.array(key)
+            n_values = int(key.sum())
         # Should be covered by check_array_indexer
         else:  # pragma: no cover
             raise IndexError(
@@ -364,12 +388,15 @@ class NestedExtensionArray(ExtensionArray):
         except (ValueError, TypeError):
             # Copy will happen later in replace_with_mask() anyway
             value = self._box_pa_array(value, pa_type=self._pyarrow_dtype)
+            if len(value) != n_values:
+                raise ValueError(
+                    f"cannot set {n_values} element(s) with a sequence of length {len(value)}"
+                ) from None
+            if value_index is not None:
+                value = value.take(value_index)
         else:
             # Our replace_with_mask implementation doesn't work with scalars
             value = pa.repeat(scalar, pa.compute.sum(pa_mask).as_py())
-
-        if argsort is not None:
-            value = value.take(argsort)
 
         # We cannot use pa.compute.replace_with_mask(), it is not implemented for struct arrays:
         # https://github.com/apache/arrow/issues/29558
@@ -381,7 +408,7 @@ class NestedExtensionArray(ExtensionArray):
 
     def __iter__(self) -> Iterator[pd.DataFrame]:
         for value in self._struct_storage:
-            yield self._convert_struct_scalar_to_df(value, copy=False)
+            yield self._convert_struct_scalar_to_df(value, copy=False, na_value=self.dtype.na_value)
 
     # We do not implement it yet, because pa.compute.equal does not work for struct arrays
     # ArrowExtensionArray does not implement it for struct arrays neither
@@ -406,7 +433,7 @@ class NestedExtensionArray(ExtensionArray):
             Whether to copy the data. It is not guaranteed that the data
             will not be copied if copy is False.
         na_value : Any, optional
-            The value to use for missing values. If not provided, None
+            The value to use for missing values. If not provided, pd.NA
             will be used.
 
         Returns
@@ -416,7 +443,7 @@ class NestedExtensionArray(ExtensionArray):
             time-series.
         """
         if na_value is no_default:
-            na_value = None
+            na_value = self.dtype.na_value
 
         # Hack with np.empty is the only way to force numpy to create a 1-d array of objects
         result = np.empty(shape=len(self), dtype=object)
@@ -679,6 +706,9 @@ class NestedExtensionArray(ExtensionArray):
         numpy.ndarray
             The numpy array representation of the extension array
         """
+        if copy is False:
+            # The object array is always newly built, so a no-copy conversion cannot be honored
+            raise ValueError("Unable to avoid copy while creating an array as requested.")
         array = self.to_numpy(dtype=dtype, copy=copy)
 
         # Check if called inside _ExtensionArrayFormatter._format_strings

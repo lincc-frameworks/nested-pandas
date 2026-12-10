@@ -641,6 +641,86 @@ def test___setitem___other_ext_array():
     assert ext_array.equals(desired)
 
 
+def _single_row_dfs(values):
+    """Nested dataframes of one row each, holding the given values of column "a"."""
+    return [pd.DataFrame({"a": [value]}) for value in values]
+
+
+def _column_a(ext_array):
+    """The value of column "a" in each single-row element of the array."""
+    return [df["a"].iloc[0] for df in ext_array]
+
+
+def test___setitem___negative_integer_keys():
+    """Negative positions are counted from the end, and get the values given for them."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    ext_array[[-1, 0]] = _single_row_dfs([10, 20])
+    assert _column_a(ext_array) == [20, 1, 2, 10]
+
+
+def test___setitem___unsorted_integer_keys():
+    """Each position gets the value given for it, whatever the order of the positions."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    ext_array[[3, 0, 2]] = _single_row_dfs([30, 10, 20])
+    assert _column_a(ext_array) == [10, 1, 20, 30]
+
+
+def test___setitem___duplicate_integer_keys():
+    """With duplicate positions the first value wins, as in pandas' ArrowExtensionArray."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    ext_array[[1, 1]] = _single_row_dfs([10, 20])
+    assert _column_a(ext_array) == [0, 10, 2, 3]
+    # The same position written as a positive and as a negative index is a duplicate too
+    ext_array[[0, -4]] = _single_row_dfs([30, 40])
+    assert _column_a(ext_array) == [30, 10, 2, 3]
+
+
+def test___setitem___raises_for_out_of_bounds_integer_keys():
+    """Positions past either end of the array are rejected."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    with pytest.raises(IndexError):
+        ext_array[np.array([0, 4])] = _single_row_dfs([10, 20])
+    with pytest.raises(IndexError):
+        ext_array[np.array([-5, 0])] = _single_row_dfs([10, 20])
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        slice(0, 1),
+        0,
+        [0, 1, 2],
+        np.array([True, False, False, False]),
+    ],
+)
+def test___setitem___raises_for_length_mismatch(key):
+    """A sequence of values must have one value per position set."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    original = ext_array.copy()
+    with pytest.raises(ValueError, match="sequence of length 2"):
+        ext_array[key] = _single_row_dfs([10, 20])
+    assert ext_array.equals(original)
+
+
+def test___setitem___raises_for_readonly_array():
+    """A read-only array cannot be modified, and its selections are read-only too."""
+    ext_array = NestedExtensionArray.from_sequence(_single_row_dfs(range(4)))
+    ext_array._readonly = True
+
+    with pytest.raises(ValueError, match="Cannot modify read-only array"):
+        ext_array[0] = _single_row_dfs([10])[0]
+    for selection in (ext_array[:2], ext_array[[0, 1]], ext_array[np.array([True, False, True, False])]):
+        assert selection._readonly
+        with pytest.raises(ValueError, match="Cannot modify read-only array"):
+            selection[0] = _single_row_dfs([10])[0]
+
+    # A copy is writable
+    copied = ext_array.copy()
+    copied[0] = _single_row_dfs([10])[0]
+    assert _column_a(copied) == [10, 1, 2, 3]
+    assert _column_a(ext_array) == [0, 1, 2, 3]
+
+
 # Test exception raises for wrong dtype
 @pytest.mark.parametrize(
     "data",
@@ -1018,6 +1098,14 @@ def test___getitem___raises_for_invalid_ndarray_dtype():
     ext_array = NestedExtensionArray.from_sequence([{"a": [1, 2, 3], "b": [-4.0, -5.0, -6.0]}, None])
     with pytest.raises(IndexError):
         _sliced = ext_array[np.array([3.14])]
+
+
+@pytest.mark.parametrize("item", ["a", 2.5, None])
+def test___getitem___raises_for_invalid_scalar(item):
+    """Test [] raises IndexError for a key which is not an integer, a slice or an array."""
+    ext_array = NestedExtensionArray.from_sequence([{"a": [1, 2, 3]}, {"a": [4, 5]}])
+    with pytest.raises(IndexError, match="are valid indices"):
+        _ = ext_array[item]
 
 
 def test___getitem___with_ellipsis():
@@ -1427,6 +1515,15 @@ def test___array__():
     new_ext_array = NestedExtensionArray.from_sequence(np_array)
     assert new_ext_array.dtype == ext_array.dtype
     assert new_ext_array.equals(ext_array)
+
+
+def test___array___raises_for_copy_false():
+    """The object array is always newly built, so numpy's copy=False cannot be honored."""
+    ext_array = NestedExtensionArray.from_sequence([{"a": [1, 2, 3]}, {"a": [4, 5]}])
+    with pytest.raises(ValueError, match="Unable to avoid copy"):
+        np.array(ext_array, copy=False)
+    # copy=None, numpy's "copy if needed", is fine
+    assert len(np.asarray(ext_array)) == 2
 
 
 @pytest.mark.parametrize(

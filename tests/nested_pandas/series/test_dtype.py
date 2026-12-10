@@ -205,6 +205,23 @@ def test_construct_from_string_raises(s):
         NestedDtype.construct_from_string(s)
 
 
+@pytest.mark.parametrize("not_a_string", [0, None, pa.int64(), NestedDtype])
+def test_construct_from_string_not_a_string_raises(not_a_string):
+    """Test that we raise TypeError, not AttributeError, when the input is not a string."""
+    with pytest.raises(TypeError, match="expects a string"):
+        NestedDtype.construct_from_string(not_a_string)
+
+
+def test_common_dtype():
+    """Test that the common dtype of equal nested dtypes is that dtype, and None otherwise."""
+    dtype = NestedDtype.from_columns({"a": pa.int64()})
+    same = NestedDtype.from_columns({"a": pa.int64()})
+    other = NestedDtype.from_columns({"a": pa.float64()})
+    assert dtype._get_common_dtype([dtype, same]) == dtype
+    assert dtype._get_common_dtype([dtype, other]) is None
+    assert dtype._get_common_dtype([dtype, pd.ArrowDtype(pa.int64())]) is None
+
+
 def test_construct_array_type():
     """Test that NestedDtype.construct_array_type() returns NestedExtensionArray."""
     assert NestedDtype.construct_array_type() is NestedExtensionArray

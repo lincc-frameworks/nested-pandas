@@ -125,8 +125,13 @@ class NestedDtype(ExtensionDtype):
             If the string is not a valid nested type string or if the element types
             are parametric pyarrow types.
         """
+        if not isinstance(string, str):
+            raise TypeError(f"'construct_from_string' expects a string, got {type(string)}")
         if not string.startswith("nested<") or not string.endswith(">"):
-            raise TypeError("Not a valid nested type string, expected 'nested<...>'")
+            raise TypeError(
+                f"Cannot construct a '{cls.__name__}' from '{string}': not a valid nested type string, "
+                "expected 'nested<...>'"
+            )
         fields_str = string.removeprefix("nested<").removesuffix(">")
 
         field_strings = fields_str.split(", ")
@@ -160,8 +165,10 @@ class NestedDtype(ExtensionDtype):
 
         return cls.from_columns(fields)
 
-    # ArrowDtype would return None so we do
-    def _get_common_dtype(self, dtypes: list) -> None:
+    def _get_common_dtype(self, dtypes: list) -> Self | None:  # type: ignore[name-defined] # noqa: F821
+        """The common dtype of ``dtypes``: this dtype if they are all equal to it, otherwise None."""
+        if all(dtype == self for dtype in dtypes):
+            return self
         return None
 
     # Optional methods #

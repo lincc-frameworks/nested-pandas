@@ -141,6 +141,18 @@ def test_html_repr_empty_list():
     assert "+-1 rows" not in html and "None" in html
 
 
+def test_html_repr_missing_nested_cell():
+    """Make sure the html representation shows a missing nested cell as NA, for frames and series"""
+    base = NestedFrame(data={"a": [1, 2, 3]}, index=[0, 1, 2])
+    nested = pd.DataFrame({"c": [1.0, 2.0, 3.0]}, index=[0, 0, 2])
+    base = base.join_nested(nested, "nested")
+    assert base["nested"].iloc[1] is pd.NA
+
+    for html in (base._repr_html_(), base["nested"]._repr_html_()):
+        assert "&lt;NA&gt;" in html
+        assert "None" not in html
+
+
 def test_html_repr_small_rows():
     """Make sure the html representation handles small nested sub-frames correctly"""
     # 0 rows: displayed as None (same as Null)
@@ -556,7 +568,7 @@ def test_join_nested_with_flat_df_and_mismatched_index():
         if idx in nested.index:
             assert left_res.loc[idx]["nested"] is not None
         else:  # idx only in base.index
-            assert left_res.loc[idx]["nested"] is None
+            assert left_res.loc[idx]["nested"] is pd.NA
 
     # Test that the default behavior is the same as how="left" by comparing the pandas dataframes
     default_res = base.join_nested(nested, "nested")
@@ -583,7 +595,7 @@ def test_join_nested_with_flat_df_and_mismatched_index():
             assert join_idx in left_res_on["nested"].explode().index
         else:
             # Use an iloc
-            assert left_res_on.iloc[i]["nested"] is None
+            assert left_res_on.iloc[i]["nested"] is pd.NA
             assert join_idx not in left_res_on["nested"].explode().index
 
     # Single-element list is equivalent to passing the column name as a string
@@ -652,7 +664,7 @@ def test_join_nested_with_flat_df_and_mismatched_index():
         if idx in nested.index:
             assert outer_res.loc[idx]["nested"] is not None
         else:  # idx only in base.index
-            assert outer_res.loc[idx]["nested"] is None
+            assert outer_res.loc[idx]["nested"] is pd.NA
         # Check the values for each column in our "base" layer
         for col in base.columns:
             assert col in outer_res.columns
@@ -681,7 +693,7 @@ def test_join_nested_with_flat_df_and_mismatched_index():
         join_idx = outer_res_on.new_index.iloc[i]
         # Check that the nested column is aligned correctly to the base layer
         if join_idx not in nested["new_index"].values:
-            assert outer_res_on.iloc[i]["nested"] is None
+            assert outer_res_on.iloc[i]["nested"] is pd.NA
         else:
             assert outer_res_on.iloc[i]["nested"] is not None
         # Check the values for each column in our "base" layer
@@ -746,10 +758,10 @@ def test_join_nested_with_multi_column_on():
     assert "b" not in left["lc"].nest.columns
     # the data was joined correctly for each (a,b) pair
     assert list(left.iloc[0]["lc"]["c"]) == [1, 2]  # matches for (1,4)
-    assert left.iloc[1]["lc"] is None  # no matches for (1,5)
+    assert left.iloc[1]["lc"] is pd.NA  # no matches for (1,5)
     assert list(left.iloc[2]["lc"]["c"]) == [3]  # matches for (2,4)
     assert list(left.iloc[3]["lc"]["c"]) == [4]  # matches for (2,5)
-    assert left.iloc[4]["lc"] is None  # no matches for (3,4)
+    assert left.iloc[4]["lc"] is pd.NA  # no matches for (3,4)
     assert list(left.iloc[5]["lc"]["c"]) == [5, 6]  # matches for (3,5)
 
     # inner: similar to left, but has only base rows with a nested match
@@ -772,9 +784,9 @@ def test_join_nested_with_multi_column_on():
     assert len(outer) == 7
     # unmatched base rows get None nested
     unmatched_base = outer[(outer["a"] == 1) & (outer["b"] == 5)]
-    assert unmatched_base.iloc[0]["lc"] is None
+    assert unmatched_base.iloc[0]["lc"] is pd.NA
     unmatched_base2 = outer[(outer["a"] == 3) & (outer["b"] == 4)]
-    assert unmatched_base2.iloc[0]["lc"] is None
+    assert unmatched_base2.iloc[0]["lc"] is pd.NA
     # unmatched nested rows get NaN base cols
     unmatched_nested = outer[(outer["a"] == 3) & (outer["b"] == 6)]
     assert pd.isna(unmatched_nested.iloc[0]["d"])
