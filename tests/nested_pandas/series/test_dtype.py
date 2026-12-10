@@ -6,6 +6,7 @@ from nested_pandas.datasets import generate_data
 from nested_pandas.nestedframe import NestedFrame
 from nested_pandas.series.dtype import NestedDtype
 from nested_pandas.series.ext_array import NestedExtensionArray
+from nested_pandas.series.nestedseries import NestedSeries
 
 
 @pytest.mark.parametrize(
@@ -235,28 +236,79 @@ def _nested_series(dtype, index):
         {"a": pa.int64(), "b": pa.float64()},  # other columns
     ],
 )
-def test_concat_of_different_nested_dtypes_raises(other_columns):
-    """Concatenating nested columns of different dtypes raises, rather than giving an object column."""
+def test_concat_of_frames_with_different_nested_dtypes_raises(other_columns):
+    """Concatenating frames whose nested column has different dtypes raises, rather than giving an
+    object column."""
     left = _nested_series(NestedDtype.from_columns({"a": pa.int64()}), [0, 1])
     right = _nested_series(NestedDtype.from_columns(other_columns), [2, 3])
+    frames = [NestedFrame({"x": [1, 2], "n": left}), NestedFrame({"x": [3, 4], "n": right})]
+    with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes: column 'n'"):
+        pd.concat(frames)
     with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes"):
-        pd.concat([left, right])
-    with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes"):
-        pd.concat([NestedFrame({"n": left}), NestedFrame({"n": right})])
+        pd.concat(frames, ignore_index=True)
 
     # Casting to one dtype first is the way to do it
     if list(other_columns) == ["a"]:
-        result = pd.concat([left.astype(right.dtype), right])
-        assert result.dtype == right.dtype
+        frames[0]["n"] = frames[0]["n"].astype(right.dtype)
+        result = pd.concat(frames)
+        assert isinstance(result, NestedFrame)
+        assert result["n"].dtype == right.dtype
         assert len(result) == 4
 
 
-def test_concat_of_same_nested_dtype_and_with_other_dtypes():
-    """Concatenation still works for one nested dtype, and falls back to object with other dtypes."""
+def test_concat_that_keeps_nested_columns_is_unchanged():
+    """Concatenation works for one nested dtype, and side by side for different ones."""
     dtype = NestedDtype.from_columns({"a": pa.int64()})
+    other_dtype = NestedDtype.from_columns({"a": pa.float64()})
     left, right = _nested_series(dtype, [0, 1]), _nested_series(dtype, [2, 3])
     assert pd.concat([left, right]).dtype == dtype
     assert pd.concat([left, pd.Series([1, 2])]).dtype == object
+
+    result = pd.concat([NestedFrame({"n": left}), NestedFrame({"n": right})])
+    assert isinstance(result, NestedFrame) and result["n"].dtype == dtype
+
+    # Columns of the same name next to each other are not concatenated into one
+    side_by_side = pd.concat(
+        [NestedFrame({"n": left}), NestedFrame({"n": _nested_series(other_dtype, [0, 1])})], axis=1
+    )
+    assert side_by_side.dtypes.tolist() == [dtype, other_dtype]
+
+    # A frame that lacks the nested column altogether
+    result = pd.concat([NestedFrame({"x": [1, 2], "n": left}), NestedFrame({"x": [3]}, index=[2])])
+    assert result["n"].dtype == dtype and result["n"].isna().tolist() == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "other_columns",
+    [
+        {"a": pa.float64()},  # another type for the same column
+        {"a": pa.int64(), "b": pa.float64()},  # other columns
+    ],
+)
+def test_concat_of_series_with_different_nested_dtypes_raises(other_columns):
+    """Concatenating nested series of different dtypes raises, rather than giving an object series."""
+    left = NestedSeries(_nested_series(NestedDtype.from_columns({"a": pa.int64()}), [0, 1]))
+    right = NestedSeries(_nested_series(NestedDtype.from_columns(other_columns), [2, 3]))
+    for series in ([left, right], [right, left], [left.copy(), right.iloc[:1]], [left, right, left]):
+        with pytest.raises(TypeError, match="Cannot concatenate nested series of different dtypes"):
+            pd.concat(series)
+    with pytest.raises(TypeError, match="Cannot concatenate nested series of different dtypes"):
+        left.combine_first(right)
+
+
+def test_concat_of_nested_series_that_is_not_refused():
+    """Concatenating nested series of one dtype, with other dtypes, or side by side, works as before."""
+    dtype = NestedDtype.from_columns({"a": pa.int64()})
+    left, right = NestedSeries(_nested_series(dtype, [0, 1])), NestedSeries(_nested_series(dtype, [2, 3]))
+    result = pd.concat([left, right])
+    assert type(result) is NestedSeries and result.dtype == dtype and len(result) == 4
+
+    with_ints = pd.concat([left, pd.Series([1, 2])])
+    assert type(with_ints) is pd.Series and with_ints.dtype == object
+
+    other = NestedSeries(_nested_series(NestedDtype.from_columns({"a": pa.float64()}), [0, 1]))
+    side_by_side = pd.concat([left.rename("n1"), other.rename("n2")], axis=1)
+    assert side_by_side.dtypes.tolist() == [dtype, other.dtype]
 
 
 def test_row_of_frame_with_different_nested_dtypes():

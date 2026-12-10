@@ -11,7 +11,6 @@ from pandas import ArrowDtype
 from pandas.api.extensions import register_extension_dtype
 from pandas.core.arrays import ExtensionArray
 from pandas.core.dtypes.base import ExtensionDtype
-from pandas.core.dtypes.concat import concat_compat
 
 from nested_pandas.series.utils import (
     is_pa_type_a_list,
@@ -44,20 +43,6 @@ def table_orient_for_nested(orient: str | None) -> str:
         "pandas.read_json does not read nested columns back from the other formats. "
         "Read the result with pandas.read_json(..., orient='table')."
     )
-
-
-def _is_concatenating() -> bool:
-    """Whether pandas is asking for a common dtype in order to concatenate arrays.
-
-    pandas asks for the common dtype of the columns in other situations too,
-    such as taking a row of a frame with several nested columns, where
-    ``object`` is the right answer. Nothing but the call stack tells them
-    apart.
-    """
-    # Imported here because ext_array imports this module
-    from nested_pandas.series.ext_array import _is_called_from_func
-
-    return _is_called_from_func(concat_compat)
 
 
 @register_extension_dtype
@@ -206,21 +191,13 @@ class NestedDtype(ExtensionDtype):
         """The common dtype of ``dtypes``: this dtype if they are all equal to it, otherwise None, for
         which pandas uses ``object``.
 
-        Raises
-        ------
-        TypeError
-            If nested columns of different dtypes are being concatenated,
-            e.g. with ``pd.concat``. The result would be an object column,
-            which is no longer nested.
+        pandas asks for it to concatenate columns, and also to take a row of a
+        frame with several nested columns, where ``object`` is the right
+        answer. So it cannot refuse nested columns of different dtypes: for
+        concatenation, :meth:`NestedFrame.__finalize__` does.
         """
         if all(dtype == self for dtype in dtypes):
             return self
-        others = [dtype for dtype in dtypes if isinstance(dtype, NestedDtype) and dtype != self]
-        if others and _is_concatenating():
-            raise TypeError(
-                f"Cannot concatenate nested columns of different dtypes, {self} and {others[0]}. "
-                "Cast them to the same dtype first, with astype()."
-            )
         return None
 
     # Optional methods #

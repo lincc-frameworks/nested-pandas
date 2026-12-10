@@ -28,6 +28,40 @@ def nested_only(func):
     return wrapper
 
 
+class _NestedSeriesResult(pd.Series):
+    """The result of an operation on a NestedSeries that is not of NestedDtype, until pandas finalizes
+    it, which turns it into a plain pandas Series.
+
+    It only exists for ``pd.concat`` of nested series of different dtypes.
+    pandas has no common dtype for them, so it concatenates them as objects,
+    which are no longer nested. The one moment to refuse it is when pandas
+    calls ``__finalize__`` on the result, with the series that were
+    concatenated, and it calls that of the class of the result. So the
+    result must be of a class of ours, although it is not nested any more.
+    """
+
+    def __finalize__(self, other, method=None, **kwargs):
+        """Refuse a concatenation of nested series of different dtypes, and hand back a plain pandas
+        Series finalized as usual, see :meth:`pandas.Series.__finalize__`."""
+        if method == "concat":
+            dtypes = {obj.dtype for obj in other.objs if isinstance(obj, pd.Series)}
+            nested_dtypes = sorted((dtype for dtype in dtypes if isinstance(dtype, NestedDtype)), key=str)
+            if len(nested_dtypes) > 1:
+                raise TypeError(
+                    f"Cannot concatenate nested series of different dtypes, {nested_dtypes[0]} and "
+                    f"{nested_dtypes[1]}. Cast them to the same dtype first, with astype()."
+                )
+        return pd.Series(self, copy=False).__finalize__(other, method=method, **kwargs)
+
+
+def _nested_series_or_series(data=None, *args, **kwargs) -> pd.Series:
+    """Build a Series, as NestedSeries if it is of NestedDtype, see ``NestedSeries._constructor``"""
+    series = pd.Series(data, *args, **kwargs)
+    if isinstance(series.dtype, NestedDtype):
+        return NestedSeries(series)
+    return _NestedSeriesResult(series)
+
+
 class NestedSeries(pd.Series):
     """
     A Series that can contain nested data structures, such as lists or data-frames.
@@ -41,6 +75,33 @@ class NestedSeries(pd.Series):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+
+    @property
+    def _constructor(self):
+        """Constructor pandas uses for the results of Series operations.
+
+        Results that are still of NestedDtype, such as slices, ``take``,
+        ``copy`` or boolean filtering, stay a NestedSeries. Results of any
+        other dtype, such as ``isna()``, become a plain pandas Series, by way
+        of :class:`_NestedSeriesResult`.
+        """
+        return _nested_series_or_series
+
+    def _constructor_from_mgr(self, mgr, axes):
+        """Build the result of a Series operation from its block manager, as :attr:`_constructor`
+        would, but directly in its class.
+
+        pandas' own version builds a pandas Series and passes it to
+        :attr:`_constructor`, which builds two more. This is what most
+        operations go through, such as slicing and ``copy``, and it makes
+        them as fast as on a pandas Series. It relies on pandas internals,
+        and can be removed without changing any result.
+        """
+        cls = NestedSeries if isinstance(mgr.dtype, NestedDtype) else _NestedSeriesResult
+        series = cls._from_mgr(mgr, axes=axes)
+        # pandas' version does this too: __init__ did not run, and the caller sets the real name
+        object.__setattr__(series, "_name", None)
+        return series
 
     def _wrap_nested_value(self, value: Any, *, mappings: bool = False) -> Any:
         """Wrap a DataFrame value so that pandas passes it to the extension array as one element.
@@ -132,8 +193,13 @@ class NestedSeries(pd.Series):
         elif isinstance(key, list | tuple) and all(isinstance(k, str) for k in key):
             return self.nest[key]
 
-        # Handle boolean masking
+        # Handle boolean masking. A mask over the flat rows of the nested dataframes filters these
+        # rows. A mask over the rows of the series itself selects rows, as in pandas, which is also
+        # what methods such as dropna() rely on. One that could be either is taken as a flat mask.
         if isinstance(key, pd.Series) and pd.api.types.is_bool_dtype(key.dtype):
+            is_row_mask = len(key) == len(self) and key.index.equals(self.index)
+            if is_row_mask and len(key) != self.flat_length:
+                return super().__getitem__(key)
             return self.nest[key]
 
         # Otherwise, fall back to the default behavior

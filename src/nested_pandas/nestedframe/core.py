@@ -264,6 +264,47 @@ class NestedFrame(pd.DataFrame):
     def _constructor_expanddim(self) -> Self:  # type: ignore[name-defined] # noqa: F821
         return NestedFrame
 
+    def __finalize__(self, other, method=None, **kwargs):
+        """Propagate metadata from ``other``, see :meth:`pandas.DataFrame.__finalize__`.
+
+        pandas calls it on the result of ``pd.concat``, with the frames that
+        were concatenated, which is where nested columns of different dtypes
+        are refused, see :meth:`_check_concat_kept_nested_columns`.
+        """
+        if method == "concat":
+            self._check_concat_kept_nested_columns(other.objs)
+        return super().__finalize__(other, method=method, **kwargs)
+
+    def _check_concat_kept_nested_columns(self, objs) -> None:
+        """Raise if this frame, the concatenation of ``objs``, lost a nested column because it had
+        different dtypes in them.
+
+        pandas has no common dtype for two nested dtypes, so it concatenates
+        such columns as objects, which are no longer nested.
+
+        Raises
+        ------
+        TypeError
+            If a column is nested, with different dtypes, in the frames that
+            were concatenated, and is not nested in the result.
+        """
+        nested_dtypes: dict[Any, set] = defaultdict(set)
+        for obj in objs:
+            if isinstance(obj, pd.DataFrame):
+                for column, dtype in zip(obj.columns, obj.dtypes, strict=True):
+                    if isinstance(dtype, NestedDtype):
+                        nested_dtypes[column].add(dtype)
+        for column, dtypes in nested_dtypes.items():
+            if len(dtypes) < 2 or column not in self.columns:
+                continue
+            result_dtypes = self.dtypes[self.columns == column]
+            if not all(isinstance(dtype, NestedDtype) for dtype in result_dtypes):
+                first, second = sorted(dtypes, key=str)[:2]
+                raise TypeError(
+                    f"Cannot concatenate nested columns of different dtypes: column {column!r} is {first} "
+                    f"in one frame and {second} in another. Cast them to the same dtype first, with astype()."
+                )
+
     def _wrap_assigned_value(self, key: Any, value: Any, *, positional: bool) -> Any:
         """The value to assign with ``.loc`` or ``.iloc``, see :mod:`nested_pandas._indexing`.
 
