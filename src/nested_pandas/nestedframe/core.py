@@ -1,6 +1,7 @@
 # typing.Self and "|" union syntax don't exist in Python 3.9
 from __future__ import annotations
 
+import html
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -41,8 +42,11 @@ pd.set_option("display.min_rows", 5)
 
 def _nested_cell_html(chunk: pd.DataFrame | None, header: bool = True) -> str:
     """HTML for one cell of a nested column: a small single-row dataframe with a "+N rows" footer."""
-    # If the chunk is None or empty, return None (displayed same as Null)
-    if chunk is None or len(chunk) == 0:
+    # A missing cell, which is pd.NA, is shown as pandas shows NA in HTML
+    if chunk is None or chunk is pd.NA:
+        return html.escape(str(pd.NA))
+    # An empty chunk is shown as None
+    if len(chunk) == 0:
         return "None"
     n_rows = len(chunk)
 

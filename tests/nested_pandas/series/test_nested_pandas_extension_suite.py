@@ -269,6 +269,19 @@ class TestInterface(base.BaseInterfaceTests):
 class TestMethods(base.BaseMethodsTests):
     """General methods: shift, fillna, unique, factorize, where, insert and friends."""
 
+    def test_map(self, data_missing, na_action):
+        """map with the identity gives the same elements."""
+        result = data_missing.map(lambda x: x, na_action=na_action)
+        if isinstance(result, type(data_missing)):
+            # pandas 3.1+ keeps the extension dtype
+            tm.assert_extension_array_equal(result, data_missing)
+        else:
+            # pandas 3.0 gives an object array, which its asserters cannot compare when it holds pd.NA
+            # next to DataFrames
+            assert isinstance(result, np.ndarray) and result.dtype == object and result.shape == (2,)
+            assert result[0] is pd.NA
+            assert_nested_equal(result[1], data_missing[1])
+
     def test_shift_0_periods(self, data):
         """shift(0) returns a copy, not the same object."""
         result = data.shift(0)
@@ -331,7 +344,8 @@ class TestMissing(base.BaseMissingTests):
         assert_nested_equal(result[0], data_missing[1])
         tm.assert_extension_array_equal(data, data_missing)
 
-        if self._honors_copy_keyword(data_missing):
+        # pandas 3.0 has no _honors_copy_keyword hook, and always expects the copy keyword to be honored
+        if getattr(self, "_honors_copy_keyword", lambda data: True)(data_missing):
             with pytest.raises(ValueError, match="Cannot modify read-only array"):
                 data.fillna(data_missing[1], copy=False)
             tm.assert_extension_array_equal(data, data_missing)

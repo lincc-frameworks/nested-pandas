@@ -141,6 +141,18 @@ def test_html_repr_empty_list():
     assert "+-1 rows" not in html and "None" in html
 
 
+def test_html_repr_missing_nested_cell():
+    """Make sure the html representation shows a missing nested cell as NA, for frames and series"""
+    base = NestedFrame(data={"a": [1, 2, 3]}, index=[0, 1, 2])
+    nested = pd.DataFrame({"c": [1.0, 2.0, 3.0]}, index=[0, 0, 2])
+    base = base.join_nested(nested, "nested")
+    assert base["nested"].iloc[1] is pd.NA
+
+    for html in (base._repr_html_(), base["nested"]._repr_html_()):
+        assert "&lt;NA&gt;" in html
+        assert "None" not in html
+
+
 def test_html_repr_small_rows():
     """Make sure the html representation handles small nested sub-frames correctly"""
     # 0 rows: displayed as None (same as Null)
