@@ -866,3 +866,81 @@ def test_nestedframe_arithmetic_with_tensor_columns():
     assert doubled["a"].tolist() == [2.0, 4.0, 6.0]
     np.testing.assert_array_equal(doubled["t"].to_stack(), tensor_stack([0, 1, 2]) * 2)
     assert doubled.index.equals(nf.index)
+
+
+@pytest.fixture
+def frame_with_tensors():
+    """A NestedFrame with index [10, 11, 12], a base column "x" and a tensor column "img"."""
+    series = TensorSeries.from_stack(tensor_stack([0, 1, 2]), index=[10, 11, 12])
+    return NestedFrame({"x": [1, 2, 3], "img": series}, index=[10, 11, 12])
+
+
+@pytest.mark.parametrize(
+    "assign,expected",
+    [
+        (lambda nf, value: nf.loc.__setitem__((11, "img"), value), [0, 9, 2]),
+        (lambda nf, value: nf.iloc.__setitem__((1, 1), value), [0, 9, 2]),
+        (lambda nf, value: nf.iloc.__setitem__((1, -1), value), [0, 9, 2]),
+        (lambda nf, value: nf.at.__setitem__((11, "img"), value), [0, 9, 2]),
+        (lambda nf, value: nf.loc.__setitem__(([10, 11], "img"), value), [9, 9, 2]),
+        (lambda nf, value: nf.loc.__setitem__((nf["x"] > 1, "img"), value), [0, 9, 9]),
+        (lambda nf, value: nf.iloc.__setitem__((slice(0, 2), 1), value), [9, 9, 2]),
+    ],
+)
+def test_nestedframe_assign_tensor_to_cells(frame_with_tensors, assign, expected):
+    """A tensor assigned with .loc, .iloc or .at to cells of a tensor column is stored in each of them."""
+    nf = frame_with_tensors
+    assign(nf, tensor(9))
+    assert type(nf["img"]) is TensorSeries
+    np.testing.assert_array_equal(nf["img"].to_stack(), tensor_stack(expected))
+    assert nf["x"].tolist() == [1, 2, 3]
+
+
+def test_nestedframe_assign_other_tensor_values_to_cells(frame_with_tensors):
+    """A stack of one tensor per row, a number filling a tensor, and None are assigned to cells too."""
+    nf = frame_with_tensors
+    nf.loc[[10, 11], "img"] = tensor_stack([7, 8])
+    np.testing.assert_array_equal(nf["img"].to_stack(), tensor_stack([7, 8, 2]))
+
+    nf.loc[12, "img"] = 5
+    np.testing.assert_array_equal(nf["img"].iloc[2], np.full(TENSOR_SHAPE, 5.0))
+
+    nf.iloc[0, 1] = None
+    assert nf["img"].isna().tolist() == [True, False, False]
+
+    with pytest.raises(ValueError, match="Expected a tensor of shape"):
+        nf.loc[11, "img"] = np.ones((5, 5))
+    np.testing.assert_array_equal(nf["img"].iloc[1], tensor(8))
+
+
+@pytest.mark.parametrize(
+    "stack,shape",
+    [
+        (tensor_stack([5, 6, 7]), TENSOR_SHAPE),
+        (np.arange(12, dtype=np.int32).reshape(3, 4), (4,)),
+        (np.zeros((3, 2, 2, 2), dtype=bool), (2, 2, 2)),
+    ],
+)
+def test_nestedframe_set_column_from_numpy_stack(frame_with_tensors, stack, shape):
+    """A numpy array of one tensor per row is stored as a tensor column, new or replacing another."""
+    nf = frame_with_tensors
+    nf["new"] = stack
+    nf["img"] = stack
+    for column in ("new", "img"):
+        assert type(nf[column]) is TensorSeries
+        assert nf[column].tensor_shape == shape
+        assert nf[column].dtype.value_type == pa.from_numpy_dtype(stack.dtype)
+        np.testing.assert_array_equal(nf[column].to_stack(), stack)
+    assert nf.assign(other=stack)["other"].tensor_shape == shape
+
+
+def test_nestedframe_set_column_from_other_arrays_is_unchanged(frame_with_tensors):
+    """Arrays that are not a stack of tensors are assigned as in pandas."""
+    nf = frame_with_tensors
+    nf["flat"] = np.arange(3.0)
+    nf["column_vector"] = np.arange(3.0).reshape(3, 1)  # pandas takes an (n, 1) array for a column
+    assert nf["flat"].dtype == nf["column_vector"].dtype == np.float64
+    assert nf["column_vector"].tolist() == [0.0, 1.0, 2.0]
+
+    with pytest.raises(ValueError, match="Length of values"):
+        nf["short"] = tensor_stack([0, 1])

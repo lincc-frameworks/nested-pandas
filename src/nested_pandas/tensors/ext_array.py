@@ -127,6 +127,20 @@ def _is_na(value: Any) -> bool:
     return is_scalar(value) and bool(pd.isna(value))
 
 
+def is_tensor_stack(value: Any) -> bool:
+    """Whether a value assigned as a column is a numpy stack of one tensor per row.
+
+    That is a numeric or boolean array of two or more dimensions,
+    ``(n, *shape)``, which pandas would reject as a column or spread over
+    several. An ``(n, 1)`` array is not one, since pandas takes it for a
+    column of ``n`` values.
+    """
+    if not isinstance(value, np.ndarray) or value.dtype.kind not in NUMERIC_AND_BOOLEAN_KINDS:
+        return False
+    is_column_vector = value.ndim == 2 and value.shape[1] == 1
+    return value.ndim >= 2 and not is_column_vector
+
+
 def _numpy_value_dtype(dtype: TensorDtype) -> np.dtype:
     """Numpy dtype of the tensor elements."""
     return np.dtype(dtype.value_type.to_pandas_dtype())

@@ -2928,3 +2928,95 @@ def test_to_dict_recursive_unsupported_into():
     nf = generate_data(3, 2, seed=1)
     with pytest.raises(ValueError, match="into=dict"):
         nf.to_dict(orient="list", into=OrderedDict, recursive=True)
+
+
+def _first_nested_values(nf: NestedFrame, column: str = "nested") -> list:
+    """The first value of sub-column "c" of each nested element, or None for a missing element."""
+    return [None if element is pd.NA else int(element["c"].iloc[0]) for element in nf[column]]
+
+
+@pytest.fixture
+def frame_with_missing_nested():
+    """A NestedFrame with index [10, 11, 12], a base column "a" and a nested column [df(0), NA, df(2)]."""
+    base = NestedFrame(data={"a": [1, 2, 3]}, index=[10, 11, 12])
+    nested = pd.DataFrame({"c": [0, 0, 2, 2]}, index=[10, 10, 12, 12])
+    return base.join_nested(nested, "nested")
+
+
+@pytest.mark.parametrize(
+    "assign,expected",
+    [
+        (lambda nf, value: nf.loc.__setitem__((11, "nested"), value), [0, 9, 2]),
+        (lambda nf, value: nf.iloc.__setitem__((1, 1), value), [0, 9, 2]),
+        (lambda nf, value: nf.iloc.__setitem__((1, -1), value), [0, 9, 2]),
+        (lambda nf, value: nf.at.__setitem__((11, "nested"), value), [0, 9, 2]),
+        (lambda nf, value: nf.loc.__setitem__(([10, 11], "nested"), value), [9, 9, 2]),
+        (lambda nf, value: nf.loc.__setitem__((nf["a"] > 1, "nested"), value), [0, 9, 9]),
+        (lambda nf, value: nf.loc.__setitem__((slice(None), "nested"), value), [9, 9, 9]),
+        (lambda nf, value: nf.iloc.__setitem__((slice(0, 2), 1), value), [9, 9, 2]),
+        (lambda nf, value: nf.loc.__setitem__((13, "nested"), value), [0, None, 2, 9]),  # a new row
+    ],
+)
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_assign_element_to_nested_cells(frame_with_missing_nested, assign, expected, as_dict):
+    """A DataFrame, or a dict, assigned to cells of a nested column is stored as one element in each."""
+    nf = frame_with_missing_nested
+    value = {"c": [9, 9, 9]} if as_dict else pd.DataFrame({"c": [9, 9, 9]})
+    assign(nf, value)
+    assert isinstance(nf, NestedFrame)
+    assert isinstance(nf["nested"].dtype, NestedDtype)
+    assert _first_nested_values(nf) == expected
+
+
+def test_assign_element_to_nested_cells_raises_for_other_columns(frame_with_missing_nested):
+    """A DataFrame whose columns are not those of the nested column raises, and changes nothing."""
+    nf = frame_with_missing_nested
+    with pytest.raises(ValueError, match="its columns must be"):
+        nf.loc[11, "nested"] = pd.DataFrame({"other": [1]})
+    with pytest.raises(ValueError, match="its columns must be"):
+        nf.iloc[1, 1] = pd.DataFrame({"c": [1], "other": [1]})
+    assert isinstance(nf["nested"].dtype, NestedDtype)
+    assert _first_nested_values(nf) == [0, None, 2]
+
+
+def test_loc_and_iloc_assignment_of_other_values_is_unchanged(frame_with_missing_nested):
+    """Assignments that are not of one element to a nested column go to pandas as they are."""
+    nf = frame_with_missing_nested
+    nf.loc[11, "a"] = 20
+    nf.iloc[2, 0] = 30
+    nf.loc[[10, 11], ["a"]] = pd.DataFrame({"a": [7, 8]}, index=[10, 11])  # aligned by pandas
+    assert nf["a"].tolist() == [7, 8, 30]
+
+    nf.loc[10, "nested"] = None
+    nf.loc[[11, 12], "nested"] = [pd.DataFrame({"c": [5]}), pd.DataFrame({"c": [6]})]
+    assert _first_nested_values(nf) == [None, 5, 6]
+    assert nf.loc[12, "a"] == 30 and nf.iloc[0, 0] == 7
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda nf: nf.duplicated(),
+        lambda nf: nf.duplicated(subset="nested"),
+        lambda nf: nf.drop_duplicates(),
+        lambda nf: nf.drop_duplicates(subset="nested"),
+        lambda nf: nf.value_counts(),
+        lambda nf: nf.groupby("nested").size(),
+        lambda nf: nf.merge(nf, on="nested"),
+        lambda nf: nf["nested"].value_counts(),
+        lambda nf: nf["nested"].duplicated(),
+    ],
+)
+def test_operations_comparing_nested_elements_raise(frame_with_missing_nested, operation):
+    """Operations that need to tell equal nested elements apart raise, instead of giving wrong results."""
+    with pytest.raises(TypeError, match="not supported for nested columns"):
+        operation(frame_with_missing_nested)
+
+
+def test_operations_comparing_base_columns_still_work(frame_with_missing_nested):
+    """Operations keyed on base columns work with a nested column alongside"""
+    nf = frame_with_missing_nested
+    assert nf.duplicated(subset="a").tolist() == [False, False, False]
+    assert len(nf.drop_duplicates(subset="a")) == 3
+    assert nf.groupby("a").size().tolist() == [1, 1, 1]
+    assert len(nf.merge(nf[["a"]], on="a")) == 3

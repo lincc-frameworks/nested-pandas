@@ -1,7 +1,11 @@
 from functools import wraps
+from typing import Any
 
 import pandas as pd
+from pandas.api.extensions import no_default
+from pandas.api.types import is_scalar
 
+from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
 from nested_pandas.series.dtype import NestedDtype
 
 __all__ = ["NestedSeries"]
@@ -21,14 +25,81 @@ def nested_only(func):
     return wrapper
 
 
+class _NestedSeriesLocIndexer(ValueWrappingLocIndexer):
+    """``.loc`` of a NestedSeries, see :attr:`NestedSeries.loc`."""
+
+    def __setitem__(self, key, value) -> None:  # type: ignore[misc]
+        series = self.obj
+        element = series._wrap_nested_value(value, mappings=True)
+        if element is not value and is_scalar(key) and key not in series.index:
+            # A new label enlarges the series. pandas 3.0 would do it through an object series,
+            # so append the element ourselves.
+            new_row = pd.Series(
+                series.array._from_sequence([element], dtype=series.dtype), index=[key], name=series.name
+            )
+            series._update_inplace(pd.concat([pd.Series(series), new_row]))
+            return
+        super().__setitem__(key, element)
+
+
 class NestedSeries(pd.Series):
     """
     A Series that can contain nested data structures, such as lists or data-frames.
     This class extends the functionality of a standard pandas Series to handle nested data.
+
+    A single DataFrame can be assigned to one or more rows with ``[]``,
+    ``.loc``, ``.iloc``, :meth:`fillna`, :meth:`where` and :meth:`mask`, which
+    plain pandas Series holding nested data reject or misread. So can, with
+    ``[]``, ``.loc`` and ``.iloc``, a dict of the nested columns.
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+
+    def _wrap_nested_value(self, value: Any, *, mappings: bool = False) -> Any:
+        """Wrap a DataFrame value so that pandas passes it to the extension array as one element.
+
+        pandas inspects a DataFrame value before the extension array is
+        consulted, taking it for a frame to align with the series. With
+        ``mappings``, a dict of the nested columns is wrapped too. Other
+        values, and any value when the dtype is not a NestedDtype, are
+        unchanged.
+        """
+        if not isinstance(self.dtype, NestedDtype):
+            return value
+        return self.dtype.construct_array_type()._wrap_element(value, self.dtype, mappings=mappings)
+
+    def _wrap_assigned_value(self, key: Any, value: Any, *, positional: bool = False) -> Any:
+        """The value to assign with ``.loc`` or ``.iloc``, see :mod:`nested_pandas._indexing`: a
+        DataFrame, or a dict of the nested columns, wrapped as one element."""
+        return self._wrap_nested_value(value, mappings=True)
+
+    @property
+    def loc(self) -> _NestedSeriesLocIndexer:
+        """Label-based indexer, see :attr:`pandas.Series.loc`. A DataFrame is assigned as one element to
+        each selected row."""
+        return _NestedSeriesLocIndexer("loc", self)
+
+    @property
+    def iloc(self) -> ValueWrappingILocIndexer:
+        """Position-based indexer, see :attr:`pandas.Series.iloc`. A DataFrame is assigned as one element
+        to each selected row."""
+        return ValueWrappingILocIndexer("iloc", self)
+
+    def fillna(self, value=None, **kwargs):
+        """Fill missing rows, see :meth:`pandas.Series.fillna`. ``value`` may be a DataFrame, which fills
+        every missing row."""
+        return super().fillna(self._wrap_nested_value(value), **kwargs)
+
+    def where(self, cond, other=no_default, **kwargs):
+        """Keep the rows where ``cond`` is True, see :meth:`pandas.Series.where`. ``other`` may be a
+        DataFrame, which replaces every other row."""
+        return super().where(cond, self._wrap_nested_value(other), **kwargs)
+
+    def mask(self, cond, other=no_default, **kwargs):
+        """Replace the rows where ``cond`` is True, see :meth:`pandas.Series.mask`. ``other`` may be a
+        DataFrame, which replaces every one of these rows."""
+        return super().mask(cond, self._wrap_nested_value(other), **kwargs)
 
     def _repr_html_(self) -> str | None:
         """HTML repr of a nested series: its cells rendered as in a one-column NestedFrame.
@@ -93,7 +164,7 @@ class NestedSeries(pd.Series):
             self.nest[key] = value
             return
 
-        return super().__setitem__(key, value)
+        return super().__setitem__(key, self._wrap_nested_value(value, mappings=True))
 
     @nested_only
     def explode(self, columns: list[str] | str | None = None) -> pd.DataFrame:

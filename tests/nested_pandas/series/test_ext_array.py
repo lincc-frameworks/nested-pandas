@@ -2387,3 +2387,67 @@ def test__from_factorized():
         NestedExtensionArray._from_factorized(
             [0], NestedExtensionArray.from_sequence([{"a": [1, 2, 3], "b": [4, 5, 6]}])
         )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda array: array.duplicated(),
+        lambda array: array.unique(),
+        lambda array: array.value_counts(),
+        lambda array: array.isin([pd.DataFrame({"a": [1]})]),
+        lambda array: array.factorize(),
+        lambda array: array._values_for_factorize(),
+    ],
+)
+def test_operations_comparing_elements_raise(operation):
+    """Operations that need to tell equal elements apart raise, they would otherwise give wrong results."""
+    array = NestedExtensionArray.from_sequence([{"a": [1]}, {"a": [1]}, None])
+    with pytest.raises(TypeError, match="not supported for nested columns"):
+        operation(array)
+
+
+def test__wrap_element():
+    """A DataFrame is wrapped as a scalar of the dtype, whatever the order and the types of its columns"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    element = NestedExtensionArray._wrap_element(pd.DataFrame({"b": [1, 2], "a": [3, 4]}), dtype)
+    assert element.scalar.type == dtype.pyarrow_dtype
+    assert element.scalar.as_py() == {"a": [3, 4], "b": [1.0, 2.0]}
+
+    array = NestedExtensionArray.from_sequence([None, None], dtype=dtype)
+    array[1] = element
+    assert_frame_equal(array[1], pd.DataFrame({"a": [3, 4], "b": [1.0, 2.0]}))
+    assert array[0] is pd.NA
+
+
+@pytest.mark.parametrize("value", [None, pd.NA, {"a": [1], "b": [2.0]}, 1, "a", [pd.DataFrame({"a": [1]})]])
+def test__wrap_element_leaves_other_values(value):
+    """Only DataFrames are wrapped"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    assert NestedExtensionArray._wrap_element(value, dtype) is value
+
+
+def test__wrap_element_with_mappings():
+    """With mappings=True a dict of the nested columns is wrapped too, and any other dict is left"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    element = NestedExtensionArray._wrap_element({"b": [1.0, 2.0], "a": [3, 4]}, dtype, mappings=True)
+    assert element.scalar.type == dtype.pyarrow_dtype
+    assert element.scalar.as_py() == {"a": [3, 4], "b": [1.0, 2.0]}
+
+    by_label = {10: 1, 11: 2}
+    assert NestedExtensionArray._wrap_element(by_label, dtype, mappings=True) is by_label
+
+
+@pytest.mark.parametrize(
+    "df,match",
+    [
+        (pd.DataFrame({"a": [1]}), "its columns must be"),  # a column is missing
+        (pd.DataFrame({"a": [1], "b": [2.0], "c": [3]}), "its columns must be"),  # an extra column
+        (pd.DataFrame({"a": ["x"], "b": [2.0]}), "as an element of nested"),  # values of a wrong type
+    ],
+)
+def test__wrap_element_raises_for_a_dataframe_that_does_not_fit(df, match):
+    """A DataFrame that is not an element of the dtype raises when it is wrapped"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    with pytest.raises(ValueError, match=match):
+        NestedExtensionArray._wrap_element(df, dtype)
