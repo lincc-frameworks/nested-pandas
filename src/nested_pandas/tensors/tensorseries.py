@@ -2,7 +2,6 @@
 
 from __future__ import annotations  # Self is not available in python 3.10
 
-import sys
 from functools import wraps
 from typing import Any
 
@@ -13,13 +12,9 @@ from pandas.api.extensions import no_default
 from pandas.api.types import is_number
 
 from nested_pandas._indexing import (
-    CHAINED_WARNING_DISABLED,
-    REF_COUNT,
     ValueWrappingILocIndexer,
     ValueWrappingLocIndexer,
-    is_local_in_caller_frame,
-    is_setitem_syntax_in_caller_frame,
-    warn_chained_assignment,
+    warns_on_chained_assignment,
 )
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, _is_na
@@ -126,16 +121,10 @@ class TensorSeries(pd.Series):
             return self.array._tensor_scalar(np.full(self.dtype.shape, value))
         return value
 
+    @warns_on_chained_assignment
     def __setitem__(self, key, value) -> None:
         """Set one or more rows, see :meth:`pandas.Series.__setitem__` and the tensor values accepted
         in the class docstring."""
-        if (
-            not CHAINED_WARNING_DISABLED
-            and sys.getrefcount(self) <= REF_COUNT
-            and not is_local_in_caller_frame(self)
-            and is_setitem_syntax_in_caller_frame()
-        ):
-            warn_chained_assignment()  # pandas' own check, see nested_pandas._indexing
         super().__setitem__(key, self._wrap_tensor_value(value))
 
     def _wrap_assigned_value(self, key: Any, value: Any, *, positional: bool = False) -> Any:

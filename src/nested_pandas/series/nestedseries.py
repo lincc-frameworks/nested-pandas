@@ -1,4 +1,3 @@
-import sys
 from functools import wraps
 from typing import Any
 
@@ -6,13 +5,9 @@ import pandas as pd
 from pandas.api.extensions import no_default
 
 from nested_pandas._indexing import (
-    CHAINED_WARNING_DISABLED,
-    REF_COUNT,
     ValueWrappingILocIndexer,
     ValueWrappingLocIndexer,
-    is_local_in_caller_frame,
-    is_setitem_syntax_in_caller_frame,
-    warn_chained_assignment,
+    warns_on_chained_assignment,
 )
 from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
 
@@ -144,15 +139,9 @@ class NestedSeries(pd.Series):
         # Otherwise, fall back to the default behavior
         return super().__getitem__(key)
 
+    @warns_on_chained_assignment
     def __setitem__(self, key, value):
         """Equip setitem with ability to handle nested data."""
-        if (
-            not CHAINED_WARNING_DISABLED
-            and sys.getrefcount(self) <= REF_COUNT
-            and not is_local_in_caller_frame(self)
-            and is_setitem_syntax_in_caller_frame()
-        ):
-            warn_chained_assignment()  # pandas' own check, see nested_pandas._indexing
         # Pure pandas Series behavior if not a NestedDtype
         if not isinstance(self.dtype, NestedDtype):
             return super().__setitem__(key, value)
