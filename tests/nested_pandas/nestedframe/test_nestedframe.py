@@ -2928,3 +2928,40 @@ def test_to_dict_recursive_unsupported_into():
     nf = generate_data(3, 2, seed=1)
     with pytest.raises(ValueError, match="into=dict"):
         nf.to_dict(orient="list", into=OrderedDict, recursive=True)
+
+
+@pytest.fixture
+def frame_with_missing_nested():
+    """A NestedFrame with index [10, 11, 12], a base column "a" and a nested column [df(0), NA, df(2)]."""
+    base = NestedFrame(data={"a": [1, 2, 3]}, index=[10, 11, 12])
+    nested = pd.DataFrame({"c": [0, 0, 2, 2]}, index=[10, 10, 12, 12])
+    return base.join_nested(nested, "nested")
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda nf: nf.duplicated(),
+        lambda nf: nf.duplicated(subset="nested"),
+        lambda nf: nf.drop_duplicates(),
+        lambda nf: nf.drop_duplicates(subset="nested"),
+        lambda nf: nf.value_counts(),
+        lambda nf: nf.groupby("nested").size(),
+        lambda nf: nf.merge(nf, on="nested"),
+        lambda nf: nf["nested"].value_counts(),
+        lambda nf: nf["nested"].duplicated(),
+    ],
+)
+def test_operations_comparing_nested_elements_raise(frame_with_missing_nested, operation):
+    """Operations that need to tell equal nested elements apart raise, instead of giving wrong results."""
+    with pytest.raises(TypeError, match="not supported for nested columns"):
+        operation(frame_with_missing_nested)
+
+
+def test_operations_comparing_base_columns_still_work(frame_with_missing_nested):
+    """Operations keyed on base columns work with a nested column alongside"""
+    nf = frame_with_missing_nested
+    assert nf.duplicated(subset="a").tolist() == [False, False, False]
+    assert len(nf.drop_duplicates(subset="a")) == 3
+    assert nf.groupby("a").size().tolist() == [1, 1, 1]
+    assert len(nf.merge(nf[["a"]], on="a")) == 3
