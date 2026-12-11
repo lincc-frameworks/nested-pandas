@@ -4,7 +4,11 @@ from typing import Any
 import pandas as pd
 from pandas.api.extensions import no_default
 
-from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
+from nested_pandas._indexing import (
+    ValueWrappingILocIndexer,
+    ValueWrappingLocIndexer,
+    warns_on_chained_assignment,
+)
 from nested_pandas.series.dtype import NestedDtype
 
 __all__ = ["NestedSeries"]
@@ -135,6 +139,7 @@ class NestedSeries(pd.Series):
         # Otherwise, fall back to the default behavior
         return super().__getitem__(key)
 
+    @warns_on_chained_assignment
     def __setitem__(self, key, value):
         """Equip setitem with ability to handle nested data."""
         # Pure pandas Series behavior if not a NestedDtype

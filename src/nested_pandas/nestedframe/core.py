@@ -20,7 +20,11 @@ from pandas.core.dtypes.common import is_bool_dtype
 from pandas.core.dtypes.inference import is_list_like
 from upath import UPath
 
-from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
+from nested_pandas._indexing import (
+    ValueWrappingILocIndexer,
+    ValueWrappingLocIndexer,
+    warns_on_chained_assignment,
+)
 from nested_pandas.display import MAX_RENDERED, CappedColumnFormatter
 from nested_pandas.nestedframe.expr import (
     _identify_aliases,
@@ -504,6 +508,7 @@ class NestedFrame(pd.DataFrame):
             result[c] = self[c].nest[nested_columns[c]]
         return result
 
+    @warns_on_chained_assignment
     def __setitem__(self, key, value):
         """Custom __setitem__ for NestedFrame: auto-nest DataFrame assignment to new columns, and store
         a numpy stack of one tensor per row, an array of shape ``(n, *shape)``, as a tensor column."""

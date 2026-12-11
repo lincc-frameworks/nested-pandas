@@ -1165,7 +1165,8 @@ def test_to_flatten_inner():
 def test_to_flatten_inner_empty_inner():
     """Test .nest.to_flatten_inner for the case when inner frames are empty"""
     nf = generate_data(10, 2)
-    nf["nested"][2:4] = [pd.DataFrame({"t": [], "flux": [], "band": []})] * 2
+    nf.loc[nf.index[2:4], "nested"] = [pd.DataFrame({"t": [], "flux": [], "flux_error": [], "band": []})] * 2
+    assert nf["nested"].nest.len().tolist() == [2, 2, 0, 0, 2, 2, 2, 2, 2, 2]
     nf = nf.assign(id=np.repeat(np.r_[0:5], 2))
     nf = nf.rename(columns={"nested": "inner"})
     nnf = NestedFrame.from_flat(nf, base_columns=[], on="id", name="outer")
