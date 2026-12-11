@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -401,3 +403,79 @@ def test_nestedseries_operations_comparing_elements_raise(nested_series, operati
     for series in (nested_series, pd.Series(nested_series)):
         with pytest.raises(TypeError, match="not supported for nested columns"):
             operation(series)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda s: s.copy(),
+        lambda s: s.iloc[:2],
+        lambda s: s.head(2),
+        lambda s: s.loc[[10, 12]],
+        lambda s: s[np.array([True, False, True])],
+        lambda s: s.take([2, 0]),
+        lambda s: s.sort_index(ascending=False),
+        lambda s: s.rename("other"),
+        lambda s: s.reset_index(drop=True),
+        lambda s: s.reindex([10, 11, 99]),
+        lambda s: s.shift(1),
+        lambda s: s.drop(10),
+        lambda s: s.fillna(_element(9)),
+        lambda s: s.where(np.array([True, False, True]), _element(9)),
+        lambda s: s.astype(s.dtype),
+        lambda s: pd.concat([s, s]),
+        lambda s: pickle.loads(pickle.dumps(s)),
+    ],
+)
+def test_nestedseries_results_of_nested_dtype_stay_nestedseries(nested_series, operation):
+    """Results of operations that are still of NestedDtype are NestedSeries, with its methods."""
+    result = operation(nested_series)
+    assert type(result) is NestedSeries
+    assert result.dtype == nested_series.dtype
+    assert result.columns == ["a"]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda s: s.isna(),
+        lambda s: s.astype(object),
+        lambda s: s.map(lambda element: 1),
+        lambda s: s.index.to_series(),
+        lambda s: s["a"],
+    ],
+)
+def test_nestedseries_results_of_other_dtypes_are_pandas_series(nested_series, operation):
+    """Results of operations that are not of NestedDtype are plain pandas Series."""
+    result = operation(nested_series)
+    assert type(result) is pd.Series
+    assert not isinstance(result.dtype, NestedDtype)
+
+
+def test_nestedseries_assign_to_derived_series(nested_series):
+    """A series derived from a NestedSeries takes a DataFrame as an element like the original does."""
+    derived = nested_series.copy()
+    derived.loc[11] = _element(9)
+    derived.iloc[0] = {"a": [8, 8]}
+    sliced = derived.iloc[1:]
+    sliced.loc[12] = _element(7)
+    assert _first_values(derived) == [8, 9, 2]
+    assert _first_values(sliced) == [9, 7]
+    assert _first_values(nested_series) == [0, None, 2]
+
+
+def test_nestedseries_boolean_series_masks(nested_series):
+    """A boolean Series over the rows of the series selects rows, and one over the flat rows of the
+    nested dataframes filters these."""
+    assert _first_values(nested_series.dropna()) == [0, 2]
+    assert _first_values(nested_series[nested_series.notna()]) == [0, 2]
+    assert type(nested_series.dropna()) is NestedSeries
+
+    flat_mask = nested_series["a"] > 0
+    assert len(flat_mask) == 4 and len(nested_series) == 3
+    filtered = nested_series[flat_mask]
+    assert len(filtered) == 3
+    assert filtered.nest.flat_length == 2
+
+    with pytest.raises(ValueError, match="Boolean mask must have the same index"):
+        nested_series[pd.Series([True, False])]
