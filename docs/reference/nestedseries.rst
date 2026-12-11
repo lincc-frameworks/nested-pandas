@@ -21,3 +21,4 @@ Functions
     NestedSeries.fillna
     NestedSeries.where
     NestedSeries.mask
+    NestedSeries.to_json
