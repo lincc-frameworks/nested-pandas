@@ -17,6 +17,7 @@ from nested_pandas.tensors.ext_array import (
     TensorExtensionArray,
     _format_tensor,
     _is_na,
+    is_tensor_stack,
 )
 
 
@@ -1224,3 +1225,25 @@ def test_elementwise_of_sliced_arrays_with_missing_rows(left, right):
         assert_array_equal((-sliced_left).isna(), [True, False, False, False, False, True])
         assert_array_equal((sliced_left * np.nan).isna(), [True] * 6)
         assert_array_equal((sliced_left * pd.NA).isna(), [True] * 6)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (np.zeros((3, 2, 2)), True),
+        (np.zeros((3, 4), dtype=np.int32), True),
+        (np.zeros((3, 2), dtype=bool), True),
+        (np.zeros((0, 2, 2)), True),
+        (np.zeros((3, 1)), False),  # pandas takes an (n, 1) array for a column
+        (np.zeros((3, 1, 1)), True),
+        (np.zeros(3), False),
+        (np.float64(1.0), False),
+        (np.full((3, 2), "a"), False),
+        (np.empty((3, 2), dtype=object), False),
+        ([[1.0, 2.0], [3.0, 4.0]], False),
+        (None, False),
+    ],
+)
+def test_is_tensor_stack(value, expected):
+    """Test which values assigned as a column are numpy stacks of one tensor per row."""
+    assert is_tensor_stack(value) is expected

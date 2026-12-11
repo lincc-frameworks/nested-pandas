@@ -2413,6 +2413,78 @@ def test_operations_comparing_elements_raise(operation):
         operation(array)
 
 
+def test__wrap_element():
+    """A DataFrame is wrapped as a scalar of the dtype, whatever the order and the types of its columns"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    element = NestedExtensionArray._wrap_element(pd.DataFrame({"b": [1, 2], "a": [3, 4]}), dtype)
+    assert element.scalar.type == dtype.pyarrow_dtype
+    assert element.scalar.as_py() == {"a": [3, 4], "b": [1.0, 2.0]}
+
+    array = NestedExtensionArray.from_sequence([None, None], dtype=dtype)
+    array[1] = element
+    assert_frame_equal(array[1], pd.DataFrame({"a": [3, 4], "b": [1.0, 2.0]}))
+    assert array[0] is pd.NA
+
+
+@pytest.mark.parametrize("value", [None, pd.NA, {"a": [1], "b": [2.0]}, 1, "a", [pd.DataFrame({"a": [1]})]])
+def test__wrap_element_leaves_other_values(value):
+    """Only DataFrames are wrapped"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    assert NestedExtensionArray._wrap_element(value, dtype) is value
+
+
+def test__wrap_element_with_mappings():
+    """With mappings=True a dict of the nested columns is wrapped too, and any other dict is left"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    element = NestedExtensionArray._wrap_element({"b": [1.0, 2.0], "a": [3, 4]}, dtype, mappings=True)
+    assert element.scalar.type == dtype.pyarrow_dtype
+    assert element.scalar.as_py() == {"a": [3, 4], "b": [1.0, 2.0]}
+
+    by_label = {10: 1, 11: 2}
+    assert NestedExtensionArray._wrap_element(by_label, dtype, mappings=True) is by_label
+
+
+@pytest.mark.parametrize(
+    "df,match",
+    [
+        (pd.DataFrame({"a": [1]}), "its columns must be"),  # a column is missing
+        (pd.DataFrame({"a": [1], "b": [2.0], "c": [3]}), "its columns must be"),  # an extra column
+        (pd.DataFrame({"a": ["x"], "b": [2.0]}), "as an element of nested"),  # values of a wrong type
+    ],
+)
+def test__wrap_element_raises_for_a_dataframe_that_does_not_fit(df, match):
+    """A DataFrame that is not an element of the dtype raises when it is wrapped"""
+    dtype = NestedDtype.from_columns({"a": pa.int64(), "b": pa.float64()})
+    with pytest.raises(ValueError, match=match):
+        NestedExtensionArray._wrap_element(df, dtype)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        slice(5, 7),  # an empty slice
+        slice(1, 1),
+        np.array([False, False, False]),  # a mask that selects nothing
+        [],
+        np.array([], dtype=np.int64),
+    ],
+)
+@pytest.mark.parametrize("value", [pd.DataFrame({"a": [9]}), {"a": [9]}, None, pd.NA, []])
+def test___setitem___with_empty_selection(key, value):
+    """Assigning to a selection of no rows does nothing, whatever the value."""
+    ext_array = NestedExtensionArray.from_sequence([{"a": [0]}, {"a": [1]}, {"a": [2]}])
+    original = ext_array.copy()
+    ext_array[key] = value
+    assert ext_array.equals(original)
+
+
+def test___setitem___with_empty_selection_raises_for_values():
+    """A sequence of values does not fit a selection of no rows."""
+    ext_array = NestedExtensionArray.from_sequence([{"a": [0]}, {"a": [1]}, {"a": [2]}])
+    with pytest.raises(ValueError, match="cannot set 0 element"):
+        ext_array[np.array([False, False, False])] = [pd.DataFrame({"a": [9]})]
+
+
 def test___contains__():
     """`in` tells whether the array has a missing value, and raises for any other item."""
     with_missing = NestedExtensionArray.from_sequence([{"a": [1]}, None])
