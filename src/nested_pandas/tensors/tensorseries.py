@@ -11,7 +11,11 @@ import pyarrow as pa
 from pandas.api.extensions import no_default
 from pandas.api.types import is_number
 
-from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
+from nested_pandas._indexing import (
+    ValueWrappingILocIndexer,
+    ValueWrappingLocIndexer,
+    warns_on_chained_assignment,
+)
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, _is_na
 
@@ -117,6 +121,7 @@ class TensorSeries(pd.Series):
             return self.array._tensor_scalar(np.full(self.dtype.shape, value))
         return value
 
+    @warns_on_chained_assignment
     def __setitem__(self, key, value) -> None:
         """Set one or more rows, see :meth:`pandas.Series.__setitem__` and the tensor values accepted
         in the class docstring."""
