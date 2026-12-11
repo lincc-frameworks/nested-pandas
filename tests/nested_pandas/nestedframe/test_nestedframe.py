@@ -1,6 +1,7 @@
 import re
 import warnings
 from collections import OrderedDict
+from io import StringIO
 
 import numpy as np
 import pandas as pd
@@ -3108,3 +3109,52 @@ def test_assignment_to_named_objects_does_not_warn(frame_with_missing_nested):
         subset = nf[["a", "nested"]]
         subset["a"] = 5
     assert _first_nested_values(nf) == [0, 5, 2]
+
+
+def test_to_json_of_nested_columns_uses_table_orient(tmp_path):
+    """A frame with nested columns is written in the "table" format, which read_json reads back nested."""
+    nf = generate_data(4, 3, seed=1)
+    nf.loc[1, "nested"] = None
+
+    for json_text in (nf.to_json(), nf.to_json(orient="table")):
+        restored = pd.read_json(StringIO(json_text), orient="table")
+        assert restored["nested"].dtype == nf["nested"].dtype
+        assert restored["nested"].isna().tolist() == [False, True, False, False]
+        assert_frame_equal(restored[["a", "b"]], pd.DataFrame(nf[["a", "b"]]), check_exact=False)
+        for restored_element, element in zip(restored["nested"], nf["nested"], strict=True):
+            if element is pd.NA:
+                assert restored_element is pd.NA
+            else:
+                # pandas writes floats with 10 digits by default, so compare approximately
+                assert_frame_equal(restored_element, element, check_exact=False)
+
+    path = tmp_path / "nested.json"
+    nf.to_json(path)
+    assert pd.read_json(path, orient="table")["nested"].dtype == nf["nested"].dtype
+
+
+@pytest.mark.parametrize("orient", ["records", "columns", "index", "split", "values"])
+def test_to_json_of_nested_columns_raises_for_other_orients(orient):
+    """The other formats do not read back as nested columns, so they are refused."""
+    nf = generate_data(4, 3, seed=1)
+    with pytest.raises(ValueError, match="orient='table'"):
+        nf.to_json(orient=orient)
+    with pytest.raises(ValueError, match="orient='table'"):
+        nf["nested"].to_json(orient=orient)
+
+
+def test_to_json_of_nested_series():
+    """A nested series is written in the "table" format too."""
+    nf = generate_data(4, 3, seed=1)
+    restored = pd.read_json(StringIO(nf["nested"].to_json()), orient="table")
+    assert restored["nested"].dtype == nf["nested"].dtype
+    assert len(restored) == 4
+
+
+def test_to_json_without_nested_columns_is_unchanged():
+    """Frames and series without nested data are written as in pandas, with any orient."""
+    nf = generate_data(4, 3, seed=1)
+    base = nf[["a", "b"]]
+    assert base.to_json() == pd.DataFrame(base).to_json()
+    assert base.to_json(orient="records") == pd.DataFrame(base).to_json(orient="records")
+    assert nf["a"].to_json(orient="index") == pd.Series(nf["a"]).to_json(orient="index")
