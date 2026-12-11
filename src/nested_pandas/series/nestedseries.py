@@ -9,7 +9,7 @@ from nested_pandas._indexing import (
     ValueWrappingLocIndexer,
     warns_on_chained_assignment,
 )
-from nested_pandas.series.dtype import NestedDtype
+from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
 
 __all__ = ["NestedSeries"]
 
@@ -218,6 +218,22 @@ class NestedSeries(pd.Series):
             return
 
         return super().__setitem__(key, self._wrap_nested_value(value, mappings=True))
+
+    def to_json(self, path_or_buf=None, *, orient=None, **kwargs):
+        """Convert the series to a JSON string, see :meth:`pandas.Series.to_json`.
+
+        A nested series is written with ``orient="table"``, the only format
+        that ``pandas.read_json(..., orient="table")`` reads back as a nested
+        series. Asking for another ``orient`` raises a ``ValueError``. This
+        works for nested columns of simple types: with sub-columns such as
+        lists or timestamps with a time zone, the data is written in full but
+        is read back as objects.
+
+        Series of other dtypes are written as in pandas.
+        """
+        if isinstance(self.dtype, NestedDtype):
+            orient = table_orient_for_nested(orient)
+        return super().to_json(path_or_buf, orient=orient, **kwargs)
 
     @nested_only
     def explode(self, columns: list[str] | str | None = None) -> pd.DataFrame:
