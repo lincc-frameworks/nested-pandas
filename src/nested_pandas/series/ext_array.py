@@ -657,6 +657,20 @@ class NestedExtensionArray(ExtensionArray):
         """
         return type(self)(self.list_array)
 
+    def view(self, dtype=None) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Return another array over the same data, read-only if this one is.
+
+        The pyarrow data is immutable and assigning to an array replaces it,
+        so this is a shallow copy: assigning to the view does not change this
+        array. pandas takes a view each time it makes a shallow copy of a
+        Series, and the default, a slice of the whole array, is far slower.
+        """
+        if dtype is not None:
+            raise NotImplementedError(dtype)
+        result = self.copy()
+        result._readonly = self._readonly
+        return result
+
     def _formatter(self, boxed: bool = False) -> Callable[[Any], str | None]:
         if boxed:
 

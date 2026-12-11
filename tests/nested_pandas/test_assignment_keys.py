@@ -132,7 +132,9 @@ def make_column(element_name: str, index: pd.Index) -> pd.Series:
         stack = np.stack([tensor_element(position) for position in range(N_ROWS)])
         return TensorSeries.from_stack(stack, index=index)
     dtype = NestedDtype.from_columns({"a": pa.int64()})
-    return NestedSeries([nested_element(position) for position in range(N_ROWS)], index=index, dtype=dtype)
+    series = NestedSeries([nested_element(position) for position in range(N_ROWS)], index=index, dtype=dtype)
+    # A copy, so that the tests also cover series that are the result of an operation
+    return series.copy()
 
 
 TARGETS = ["series[]", "series.loc", "series.iloc", "frame.loc", "frame.iloc"]
