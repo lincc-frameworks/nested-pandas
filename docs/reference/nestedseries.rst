@@ -18,3 +18,6 @@ Functions
     NestedSeries.len
     NestedSeries.to_lists
     NestedSeries.explode
+    NestedSeries.fillna
+    NestedSeries.where
+    NestedSeries.mask

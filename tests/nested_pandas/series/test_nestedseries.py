@@ -284,11 +284,102 @@ def _element(value: int, n_rows: int = 2) -> pd.DataFrame:
     return pd.DataFrame({"a": [value] * n_rows})
 
 
+def _first_values(series: pd.Series) -> list:
+    """The first value of column "a" of each element, or None for a missing element."""
+    return [None if element is pd.NA else int(element["a"].iloc[0]) for element in series]
+
+
 @pytest.fixture
 def nested_series():
     """A NestedSeries of [df(0), NA, df(2)] with index [10, 11, 12]."""
     dtype = NestedDtype.from_columns({"a": pa.int64()})
     return NestedSeries([_element(0), None, _element(2)], index=[10, 11, 12], dtype=dtype, name="nested")
+
+
+@pytest.mark.parametrize(
+    "assign,expected",
+    [
+        (lambda s, df: s.__setitem__(11, df), [0, 9, 2]),
+        (lambda s, df: s.loc.__setitem__(11, df), [0, 9, 2]),
+        (lambda s, df: s.iloc.__setitem__(1, df), [0, 9, 2]),
+        (lambda s, df: s.iloc.__setitem__(-1, df), [0, None, 9]),
+        (lambda s, df: s.iloc.__setitem__(slice(0, 2), df), [9, 9, 2]),
+        (lambda s, df: s.loc.__setitem__(slice(11, 12), df), [0, 9, 9]),
+        (lambda s, df: s.loc.__setitem__([10, 12], df), [9, None, 9]),
+        (lambda s, df: s.__setitem__(np.array([True, True, False]), df), [9, 9, 2]),
+        (lambda s, df: s.loc.__setitem__(s.isna(), df), [0, 9, 2]),
+        (lambda s, df: s.loc.__setitem__(13, df), [0, None, 2, 9]),  # a new label
+    ],
+)
+def test_nestedseries_assign_dataframe_as_element(nested_series, assign, expected):
+    """A DataFrame assigned with [], .loc or .iloc is stored as one element in each selected row."""
+    assign(nested_series, _element(9, n_rows=3))
+    assert isinstance(nested_series.dtype, NestedDtype)
+    assert _first_values(nested_series) == expected
+    assert [
+        len(element) for element in nested_series if element is not pd.NA and element["a"].iloc[0] == 9
+    ] == [3] * expected.count(9)
+
+
+def test_nestedseries_fillna_where_mask_with_dataframe(nested_series):
+    """fillna, where and mask take a DataFrame as the element to fill with, and leave the series as is."""
+    element = _element(9)
+    assert _first_values(nested_series.fillna(element)) == [0, 9, 2]
+    assert _first_values(nested_series.where(np.array([True, False, False]), element)) == [0, 9, 9]
+    assert _first_values(nested_series.mask(np.array([True, False, False]), element)) == [9, None, 2]
+    assert _first_values(nested_series) == [0, None, 2]
+
+    # Without a DataFrame they behave as in pandas
+    assert _first_values(nested_series.where(np.array([True, False, False]))) == [0, None, None]
+    assert _first_values(nested_series.mask(np.array([True, False, False]))) == [None, None, 2]
+
+
+@pytest.mark.parametrize(
+    "assign,expected",
+    [
+        (lambda s, d: s.__setitem__(11, d), [0, 5, 2]),
+        (lambda s, d: s.loc.__setitem__(11, d), [0, 5, 2]),
+        (lambda s, d: s.iloc.__setitem__(1, d), [0, 5, 2]),
+        (lambda s, d: s.iloc.__setitem__(slice(0, 2), d), [5, 5, 2]),
+    ],
+)
+def test_nestedseries_assign_dict_as_element(nested_series, assign, expected):
+    """A dict of the nested columns assigned with [], .loc or .iloc is stored as one element."""
+    assign(nested_series, {"a": [5, 5]})
+    assert _first_values(nested_series) == expected
+
+
+def test_nestedseries_assign_other_values(nested_series):
+    """Other values are assigned as before: None, and a list of one element per row"""
+    nested_series.loc[10] = None
+    nested_series.loc[[11, 12]] = [_element(6), _element(7)]
+    assert _first_values(nested_series) == [None, 6, 7]
+
+
+@pytest.mark.parametrize(
+    "assign",
+    [
+        lambda s, df: s.__setitem__(11, df),
+        lambda s, df: s.loc.__setitem__(11, df),
+        lambda s, df: s.iloc.__setitem__(1, df),
+        lambda s, df: s.fillna(df),
+        lambda s, df: s.where(np.array([True, False, True]), df),
+    ],
+)
+def test_nestedseries_assign_dataframe_with_other_columns_raises(nested_series, assign):
+    """A DataFrame whose columns are not those of the nested column raises, and changes nothing."""
+    with pytest.raises(ValueError, match="its columns must be"):
+        assign(nested_series, pd.DataFrame({"other": [1.0]}))
+    assert isinstance(nested_series.dtype, NestedDtype)
+    assert _first_values(nested_series) == [0, None, 2]
+
+
+def test_nestedseries_indexers_of_other_dtypes_are_unchanged():
+    """A NestedSeries of another dtype assigns as a pandas Series"""
+    series = NestedSeries([1, 2, 3])
+    series.loc[0] = 10
+    series.iloc[1] = 20
+    assert series.fillna(0).tolist() == [10, 20, 3]
 
 
 @pytest.mark.parametrize(

@@ -34,7 +34,7 @@
 
 from __future__ import annotations  # Self in Python 3.10
 
-from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Literal, NoReturn, cast
 
 import numpy as np
@@ -167,6 +167,27 @@ class _DataFrameWrapperForRepresentation:
 
     def __len__(self):
         return len(self.__internal_nested_df)
+
+
+class _NestedElement:
+    """A nested dataframe to store as one element, in a form that pandas passes on untouched.
+
+    pandas inspects the value of an assignment before the extension array
+    gets it. It takes a DataFrame for a frame, and a dict for a Series, to
+    align with the target, which sets missing values or raises, depending on
+    the indexer. It has no
+    reason to look inside an object of this class, so it hands it to
+    :meth:`NestedExtensionArray.__setitem__`, which unwraps it.
+
+    Parameters
+    ----------
+    scalar : pa.StructScalar
+        The element, already converted to the pyarrow type of the array it
+        is meant for, see :meth:`NestedExtensionArray._wrap_element`.
+    """
+
+    def __init__(self, scalar: pa.StructScalar) -> None:
+        self.scalar = scalar
 
 
 def to_pyarrow_dtype(
@@ -381,6 +402,14 @@ class NestedExtensionArray(ExtensionArray):
             raise IndexError(
                 "Only integers, slices and integer or boolean arrays are valid indices."
             )  # pragma: no cover
+
+        if n_values == 0:
+            # Nothing is selected, e.g. by an empty slice or a mask that is all False, so there is
+            # nothing to set. A sequence of values must then be empty too.
+            sequence_types = (list, tuple, np.ndarray, pd.Series, ExtensionArray, pa.Array, pa.ChunkedArray)
+            if isinstance(value, sequence_types) and len(value) > 0:
+                raise ValueError(f"cannot set 0 element(s) with a sequence of length {len(value)}")
+            return
 
         # Try to convert to struct_scalar first, if it fails, convert to array
         try:
@@ -870,6 +899,10 @@ class NestedExtensionArray(ExtensionArray):
     @classmethod
     def _box_pa_scalar(cls, value, *, pa_type: pa.DataType | None) -> pa.Scalar:
         """Convert a value to a PyArrow scalar with the specified type."""
+        if isinstance(value, _NestedElement):
+            value = value.scalar
+            if pa_type is None or value.type == pa_type:
+                return value
         if isinstance(value, pa.Scalar):
             if pa_type is None:
                 return value
@@ -879,6 +912,45 @@ class NestedExtensionArray(ExtensionArray):
         if isinstance(value, pd.DataFrame):
             return convert_df_to_pa_scalar(value, pa_type=pa_type)
         return pa.scalar(value, type=pa_type, from_pandas=True)
+
+    @classmethod
+    def _wrap_element(cls, value: Any, dtype: NestedDtype, *, mappings: bool = False) -> Any:
+        """Wrap a DataFrame to assign as one element of an array of ``dtype``, so that pandas passes it
+        to :meth:`__setitem__` untouched, see :class:`_NestedElement`. Any other value is returned as is.
+
+        With ``mappings``, a mapping whose keys are the nested columns, such
+        as a dict, is wrapped as well. This is for assignments, where pandas
+        would align it as a Series. It is not for methods like ``fillna``,
+        where a mapping gives a value per label.
+
+        The element is converted here, so that one that does not fit the
+        dtype raises before pandas is involved, which could otherwise fall
+        back to an object column.
+
+        Raises
+        ------
+        ValueError
+            If a DataFrame does not have the columns of the nested column, or
+            if the value cannot be converted to an element of ``dtype``.
+        """
+        expected_columns = list(dtype.column_dtypes)
+        if isinstance(value, pd.DataFrame):
+            kind = "DataFrame"
+            if sorted(map(str, value.columns)) != sorted(expected_columns):
+                raise ValueError(
+                    f"Cannot set a DataFrame with columns {list(value.columns)} as an element of {dtype}: "
+                    f"its columns must be {expected_columns}"
+                )
+        elif mappings and isinstance(value, Mapping) and sorted(map(str, value)) == sorted(expected_columns):
+            # A mapping with other keys is left to pandas, for which it gives a value per label
+            kind = type(value).__name__
+        else:
+            return value
+        try:
+            scalar = cls._box_pa_scalar(value, pa_type=dtype.pyarrow_dtype)
+        except (ValueError, TypeError, pa.ArrowException) as e:
+            raise ValueError(f"Cannot set a {kind} as an element of {dtype}: {e}") from e
+        return _NestedElement(scalar)
 
     @classmethod
     def _box_pa_array(cls, value, *, pa_type: pa.DataType | None) -> pa.Array | pa.ChunkedArray:
