@@ -55,8 +55,8 @@ XFAIL_STRICT = {
     # Hash tables, merge keys and sorting
     "test_unique": NOT_HASHABLE,
     "test_loc_setitem_with_expansion_retains_ea_dtype": NOT_HASHABLE,  # pandas 3.1+, calls unique()
-    "test_duplicated": NOT_HASHABLE,  # no error from duplicated(): nothing is reported as a duplicate
-    "test_value_counts": NOT_HASHABLE,  # no error from value_counts(): elements are counted by identity
+    "test_duplicated": NOT_HASHABLE,
+    "test_value_counts": NOT_HASHABLE,
     "test_value_counts_with_normalize": NOT_HASHABLE,
     "test_hash_pandas_object": NOT_HASHABLE,
     "test_hash_pandas_object_works": NOT_HASHABLE,
