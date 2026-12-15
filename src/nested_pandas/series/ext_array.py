@@ -355,6 +355,16 @@ class NestedExtensionArray(ExtensionArray):
         # Logically, it must be a pa.ChunkedArray if it is not a scalar
         return self._wrap_selection(cast(pa.ChunkedArray, scalar_or_array))
 
+    def _check_writable(self) -> None:
+        """Raise the ValueError of pandas if the array is read-only.
+
+        pandas marks an array read-only when it hands it out from an object
+        that must not change through it, such as an Index. Every method that
+        changes the array in place checks it first.
+        """
+        if self._readonly:
+            raise ValueError("Cannot modify read-only array")
+
     def _wrap_selection(self, pa_array: pa.ChunkedArray) -> Self:  # type: ignore[name-defined] # noqa: F821
         """Wrap a selection from this array, carrying over the read-only flag."""
         result = type(self)(pa_array, validate=False)
@@ -365,8 +375,7 @@ class NestedExtensionArray(ExtensionArray):
         # TODO: optimize for many chunk_lens
         # https://github.com/lincc-frameworks/nested-pandas/issues/53
 
-        if self._readonly:
-            raise ValueError("Cannot modify read-only array")
+        self._check_writable()
 
         key = check_array_indexer(self, key)
 
@@ -1331,6 +1340,7 @@ class NestedExtensionArray(ExtensionArray):
             field will be kept. If False, the dtype of the field will be
             inferred from the input value.
         """
+        self._check_writable()
         # TODO: optimize for the case when the input is a pa.ChunkedArray
 
         if keep_dtype:
@@ -1383,6 +1393,7 @@ class NestedExtensionArray(ExtensionArray):
             field will be kept. If False, the dtype of the field will be
             inferred from the input value.
         """
+        self._check_writable()
         # TODO: optimize for the case when the input is a pa.ChunkedArray
 
         if keep_dtype:
@@ -1440,6 +1451,7 @@ class NestedExtensionArray(ExtensionArray):
             field will be kept. If False, the dtype of the field will be
             inferred from the input value.
         """
+        self._check_writable()
         if np.ndim(value) == 0:
             raise ValueError(
                 "The input array must be 1-dimensional, please use NestedExtenstionArray.set_flat_field() or"
@@ -1463,6 +1475,7 @@ class NestedExtensionArray(ExtensionArray):
         fields : iterable of str
             The names of the fields to delete.
         """
+        self._check_writable()
         fields = frozenset(fields)
 
         if not fields.issubset(self.field_names):

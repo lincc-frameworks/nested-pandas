@@ -10,6 +10,7 @@ from nested_pandas._indexing import (
     warns_on_chained_assignment,
 )
 from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
+from nested_pandas.series.registry import get_series_class, register_series_class, series_from_manager
 
 __all__ = ["NestedSeries"]
 
@@ -56,12 +57,13 @@ class _NestedSeriesResult(pd.Series):
         return pd.Series(self, copy=False).__finalize__(other, method=method, **kwargs)
 
 
-def _nested_series_or_series(data=None, *args, **kwargs) -> pd.Series:
-    """Build a Series, as NestedSeries if it is of NestedDtype, see ``NestedSeries._constructor``"""
+def _series_for_dtype_or_result(data=None, *args, **kwargs) -> pd.Series:
+    """Build a Series in the class registered for its dtype, as
+    :func:`nested_pandas.series.registry.series_for_dtype` does, or else as a
+    :class:`_NestedSeriesResult`, see ``NestedSeries._constructor``"""
     series = pd.Series(data, *args, **kwargs)
-    if isinstance(series.dtype, NestedDtype):
-        return NestedSeries(series)
-    return _NestedSeriesResult(series)
+    series_class = get_series_class(series.dtype) or _NestedSeriesResult
+    return series_class(series, copy=False)
 
 
 class NestedSeries(pd.Series):
@@ -87,7 +89,7 @@ class NestedSeries(pd.Series):
         other dtype, such as ``isna()``, become a plain pandas Series, by way
         of :class:`_NestedSeriesResult`.
         """
-        return _nested_series_or_series
+        return _series_for_dtype_or_result
 
     def _constructor_from_mgr(self, mgr, axes):
         """Build the result of a Series operation from its block manager, as :attr:`_constructor`
@@ -99,11 +101,7 @@ class NestedSeries(pd.Series):
         them as fast as on a pandas Series. It relies on pandas internals,
         and can be removed without changing any result.
         """
-        cls = NestedSeries if isinstance(mgr.dtype, NestedDtype) else _NestedSeriesResult
-        series = cls._from_mgr(mgr, axes=axes)
-        # pandas' version does this too: __init__ did not run, and the caller sets the real name
-        object.__setattr__(series, "_name", None)
-        return series
+        return series_from_manager(mgr, axes, default=_NestedSeriesResult)
 
     def _wrap_nested_value(self, value: Any, *, mappings: bool = False) -> Any:
         """Wrap a DataFrame value so that pandas passes it to the extension array as one element.
@@ -302,3 +300,6 @@ class NestedSeries(pd.Series):
         4    [0.54775186 3.96202978]  [87.63891523 87.81425034]    [1. 1.]  ['g' 'r']
         """
         return self.nest.to_lists(columns=columns)
+
+
+register_series_class(NestedDtype, NestedSeries)
