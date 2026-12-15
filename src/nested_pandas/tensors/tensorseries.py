@@ -11,12 +11,7 @@ import pyarrow as pa
 from pandas.api.extensions import no_default
 from pandas.api.types import is_number
 
-# pandas does not expose its indexer classes. TensorSeries subclasses them to rewrap tensor values
-# before pandas inspects them, relying on: the classes existing under these names, their
-# ``(name, obj)`` constructor, and ``__setitem__`` being the single entry point of assignment (it
-# is marked @final, hence the type: ignore on the override).
-from pandas.core.indexing import _iLocIndexer, _LocIndexer  # type: ignore[attr-defined]
-
+from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, _is_na
 
@@ -35,23 +30,6 @@ def tensor_only(func):
         return result
 
     return wrapper
-
-
-class _TensorIndexerMixin:
-    """Assignment through an indexer of a TensorSeries, rewrapping the value as ``series[key] = value``."""
-
-    obj: TensorSeries
-
-    def __setitem__(self, key, value) -> None:  # type: ignore[misc]
-        super().__setitem__(key, self.obj._wrap_tensor_value(value))  # type: ignore[misc]
-
-
-class _TensorLocIndexer(_TensorIndexerMixin, _LocIndexer):
-    """``.loc`` of a TensorSeries, see :attr:`TensorSeries.loc`."""
-
-
-class _TensorILocIndexer(_TensorIndexerMixin, _iLocIndexer):
-    """``.iloc`` of a TensorSeries, see :attr:`TensorSeries.iloc`."""
 
 
 def _tensor_series_or_series(data=None, *args, **kwargs) -> pd.Series:
@@ -86,9 +64,8 @@ class TensorSeries(pd.Series):
     Constructing a TensorSeries from data of any other dtype raises a
     ``TypeError``. Results of operations that are not of TensorDtype, such
     as ``isna()``, are plain pandas Series. pandas can still leave a
-    TensorSeries holding another dtype by modifying it in place, e.g. when
-    enlarging it with a new label under pandas 3.0, and it then behaves as
-    a plain Series.
+    TensorSeries holding another dtype by modifying it in place, and it then
+    behaves as a plain Series.
 
     Examples
     --------
@@ -145,17 +122,22 @@ class TensorSeries(pd.Series):
         in the class docstring."""
         super().__setitem__(key, self._wrap_tensor_value(value))
 
-    @property
-    def loc(self) -> _TensorLocIndexer:
-        """Label-based indexer, see :attr:`pandas.Series.loc`. Assignment accepts the tensor values of
-        :meth:`__setitem__`."""
-        return _TensorLocIndexer("loc", self)
+    def _wrap_assigned_value(self, key: Any, value: Any, *, positional: bool = False) -> Any:
+        """The value to assign with ``.loc`` or ``.iloc``, see :mod:`nested_pandas._indexing`: a tensor
+        value rewrapped as for :meth:`__setitem__`."""
+        return self._wrap_tensor_value(value)
 
     @property
-    def iloc(self) -> _TensorILocIndexer:
+    def loc(self) -> ValueWrappingLocIndexer:
+        """Label-based indexer, see :attr:`pandas.Series.loc`. Assignment accepts the tensor values of
+        :meth:`__setitem__`."""
+        return ValueWrappingLocIndexer("loc", self)
+
+    @property
+    def iloc(self) -> ValueWrappingILocIndexer:
         """Position-based indexer, see :attr:`pandas.Series.iloc`. Assignment accepts the tensor values of
         :meth:`__setitem__`."""
-        return _TensorILocIndexer("iloc", self)
+        return ValueWrappingILocIndexer("iloc", self)
 
     def fillna(self, value, **kwargs):
         """Fill missing rows, see :meth:`pandas.Series.fillna`. ``value`` may be a single tensor or a

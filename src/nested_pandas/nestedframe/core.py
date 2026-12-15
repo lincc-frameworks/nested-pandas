@@ -20,6 +20,7 @@ from pandas.core.dtypes.common import is_bool_dtype
 from pandas.core.dtypes.inference import is_list_like
 from upath import UPath
 
+from nested_pandas._indexing import ValueWrappingILocIndexer, ValueWrappingLocIndexer
 from nested_pandas.display import MAX_RENDERED, CappedColumnFormatter
 from nested_pandas.nestedframe.expr import (
     _identify_aliases,
@@ -34,6 +35,7 @@ from nested_pandas.series.packer import pack, pack_lists, pack_sorted_df_into_st
 from nested_pandas.series.utils import is_pa_type_a_list, transpose_list_struct_chunked
 from nested_pandas.tensors.display import tensor_column_formatter
 from nested_pandas.tensors.dtype import TensorDtype
+from nested_pandas.tensors.ext_array import TensorExtensionArray, is_tensor_stack
 from nested_pandas.tensors.tensorseries import TensorSeries
 
 pd.set_option("display.max_rows", 30)
@@ -99,6 +101,13 @@ their cell formatter. A fresh formatter is made per column and per repr, so it m
 _SERIES_TYPES: dict[type[pd.api.extensions.ExtensionDtype], type[pd.Series]] = {
     TensorDtype: TensorSeries,
 }
+
+_ELEMENT_SERIES_TYPES: dict[type[pd.api.extensions.ExtensionDtype], type[pd.Series]] = {
+    NestedDtype: NestedSeries,
+    TensorDtype: TensorSeries,
+}
+"""The Series subclasses of the dtypes whose elements pandas misreads in assignments, a nested
+dataframe or a tensor, which rewrap them, see :mod:`nested_pandas._indexing`."""
 """Extension dtypes whose base columns are returned as a Series subclass by ``NestedFrame.__getitem__``.
 Nested columns are handled separately, since they are also addressable by their hierarchical names."""
 
@@ -250,6 +259,63 @@ class NestedFrame(pd.DataFrame):
     @property
     def _constructor_expanddim(self) -> Self:  # type: ignore[name-defined] # noqa: F821
         return NestedFrame
+
+    def _wrap_assigned_value(self, key: Any, value: Any, *, positional: bool) -> Any:
+        """The value to assign with ``.loc`` or ``.iloc``, see :mod:`nested_pandas._indexing`.
+
+        When ``key`` selects rows of a single nested or tensor column, the
+        value is rewrapped as that column's Series would: a DataFrame, or a
+        dict of the nested columns, as one nested element, and a numpy array
+        or a number as a tensor. pandas would otherwise take it for a frame,
+        or a sequence, to align with the rows and columns selected, which
+        sets the cells to missing or raises.
+
+        The value is returned as is when ``key`` does not select a single
+        column of one of these dtypes, by its label or, if ``positional``, by
+        its position.
+        """
+        if not isinstance(key, tuple) or len(key) != 2:
+            return value
+        rows, column = key
+        if positional:
+            if not lib.is_integer(column) or not -len(self.columns) <= column < len(self.columns):
+                return value
+            position = column
+        else:
+            if not lib.is_scalar(column) or column not in self.columns:
+                return value
+            position = self.columns.get_loc(column)
+            if not lib.is_integer(position):  # several columns have this label
+                return value
+        # The dtype of the column, without building the Series of all dtypes for each assignment
+        dtype = self._get_column_array(position).dtype
+        for dtype_type, series_type in _ELEMENT_SERIES_TYPES.items():
+            if isinstance(dtype, dtype_type):
+                series = series_type(self.iloc[:, position])
+                return series._wrap_assigned_value(rows, value, positional=positional)
+        return value
+
+    @property
+    def loc(self) -> ValueWrappingLocIndexer:
+        """Label-based indexer, see :attr:`pandas.DataFrame.loc`.
+
+        A DataFrame, or a dict of the nested columns, assigned to rows of a
+        single nested column is stored as one element in each of them, e.g.
+        ``nf.loc[row, "nested"] = df``. A numpy array assigned to rows of a
+        single tensor column is stored likewise, see :class:`TensorSeries`.
+        """
+        return ValueWrappingLocIndexer("loc", self)
+
+    @property
+    def iloc(self) -> ValueWrappingILocIndexer:
+        """Position-based indexer, see :attr:`pandas.DataFrame.iloc`.
+
+        A DataFrame, or a dict of the nested columns, assigned to rows of a
+        single nested column is stored as one element in each of them, e.g.
+        ``nf.iloc[0, 2] = df``. A numpy array assigned to rows of a single
+        tensor column is stored likewise, see :class:`TensorSeries`.
+        """
+        return ValueWrappingILocIndexer("iloc", self)
 
     @property
     def all_columns(self) -> dict:
@@ -439,11 +505,27 @@ class NestedFrame(pd.DataFrame):
         return result
 
     def __setitem__(self, key, value):
-        """Custom __setitem__ for NestedFrame: auto-nest DataFrame assignment to new columns."""
+        """Custom __setitem__ for NestedFrame, see :meth:`_setitem_str` for what a column name adds to
+        pandas. Any other key, such as a list of columns or a boolean mask, is assigned as in pandas."""
+        if isinstance(key, str):
+            return self._setitem_str(key, value)
+
+        super().__setitem__(key, value)
+        self._cast_cols_to_nested(struct_list=False)
+
+    def _setitem_str(self, key: str, value) -> None:
+        """Assign to the column, or the nested sub-column, called ``key``.
+
+        On top of what pandas does for a column name, this auto-nests a
+        DataFrame assigned to a new column, sets or adds a sub-column of a
+        nested column given as ``"nested.field"``, and stores a numpy stack
+        of one tensor per row, an array of shape ``(n, *shape)``, as a tensor
+        column.
+        """
         # If assigning a DataFrame to a new column, auto-nest it
 
         # Special handling paths for assignment of dataframes to nested columns
-        if isinstance(key, str) and isinstance(value, pd.DataFrame | NestedFrame):
+        if isinstance(value, pd.DataFrame | NestedFrame):
             # if all columns are NestedDtype, combine them into a single nested column
             if np.array([isinstance(dtype, NestedDtype) for dtype in value.dtypes]).all():
                 for i, col in enumerate(value.columns):
@@ -491,8 +573,11 @@ class NestedFrame(pd.DataFrame):
                 value = value.to_frame()
             new_df = self.join_nested(value, name=new_nested)
             self._update_inplace(new_df)
-            return None
+            return
 
+        # A numpy stack of one tensor per row becomes a tensor column
+        if is_tensor_stack(value):
+            value = TensorExtensionArray.from_stack(value)
         super().__setitem__(key, value)
         self._cast_cols_to_nested(struct_list=False)
 
