@@ -505,12 +505,27 @@ class NestedFrame(pd.DataFrame):
         return result
 
     def __setitem__(self, key, value):
-        """Custom __setitem__ for NestedFrame: auto-nest DataFrame assignment to new columns, and store
-        a numpy stack of one tensor per row, an array of shape ``(n, *shape)``, as a tensor column."""
+        """Custom __setitem__ for NestedFrame, see :meth:`_setitem_str` for what a column name adds to
+        pandas. Any other key, such as a list of columns or a boolean mask, is assigned as in pandas."""
+        if isinstance(key, str):
+            return self._setitem_str(key, value)
+
+        super().__setitem__(key, value)
+        self._cast_cols_to_nested(struct_list=False)
+
+    def _setitem_str(self, key: str, value) -> None:
+        """Assign to the column, or the nested sub-column, called ``key``.
+
+        On top of what pandas does for a column name, this auto-nests a
+        DataFrame assigned to a new column, sets or adds a sub-column of a
+        nested column given as ``"nested.field"``, and stores a numpy stack
+        of one tensor per row, an array of shape ``(n, *shape)``, as a tensor
+        column.
+        """
         # If assigning a DataFrame to a new column, auto-nest it
 
         # Special handling paths for assignment of dataframes to nested columns
-        if isinstance(key, str) and isinstance(value, pd.DataFrame | NestedFrame):
+        if isinstance(value, pd.DataFrame | NestedFrame):
             # if all columns are NestedDtype, combine them into a single nested column
             if np.array([isinstance(dtype, NestedDtype) for dtype in value.dtypes]).all():
                 for i, col in enumerate(value.columns):
@@ -558,7 +573,7 @@ class NestedFrame(pd.DataFrame):
                 value = value.to_frame()
             new_df = self.join_nested(value, name=new_nested)
             self._update_inplace(new_df)
-            return None
+            return
 
         # A numpy stack of one tensor per row becomes a tensor column
         if is_tensor_stack(value):

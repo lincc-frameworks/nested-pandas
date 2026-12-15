@@ -3032,3 +3032,53 @@ def test_operations_comparing_base_columns_still_work(frame_with_missing_nested)
     assert len(nf.drop_duplicates(subset="a")) == 3
     assert nf.groupby("a").size().tolist() == [1, 1, 1]
     assert len(nf.merge(nf[["a"]], on="a")) == 3
+
+
+@pytest.mark.parametrize(
+    "assign",
+    [
+        lambda frame: frame.__setitem__(
+            ["a", "b"], np.arange(6.0).reshape(3, 2)
+        ),  # one column of values each
+        lambda frame: frame.__setitem__(["a", "b"], 0),
+        lambda frame: frame.__setitem__(["a", "b"], pd.DataFrame({"a": [7, 8, 9], "b": [0, 0, 0]})),
+        lambda frame: frame.__setitem__(["x", "y"], np.arange(6.0).reshape(3, 2)),  # new columns
+        lambda frame: frame.__setitem__(["a"], np.zeros((3, 1))),
+        lambda frame: frame.__setitem__(np.array([True, False, True]), 0),  # a mask of rows
+        lambda frame: frame.__setitem__(slice(0, 2), 0),  # a slice of rows
+        lambda frame: frame.__setitem__(
+            pd.DataFrame({"a": [True, False, False], "b": [False, False, True]}), 0
+        ),
+    ],
+)
+def test_setitem_with_keys_that_are_not_strings(assign):
+    """Assigning with a list of columns, a mask or a slice does what pandas does."""
+    data = {"a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]}
+    expected = pd.DataFrame(data)
+    assign(expected)
+
+    nf = NestedFrame(data)
+    assign(nf)
+    assert isinstance(nf, NestedFrame)
+    assert_frame_equal(pd.DataFrame(nf), expected)
+
+
+def test_setitem_with_list_of_columns_does_not_make_tensors():
+    """A 2-d array assigned to several columns gives each one a column of it, not a tensor column."""
+    nf = NestedFrame({"a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]})
+    nf[["a", "b"]] = np.zeros((3, 2))
+    assert nf.dtypes.tolist() == [np.float64, np.float64]
+
+    # while a single column name takes it as a stack of one tensor per row
+    nf["a"] = np.zeros((3, 2))
+    assert nf["a"].tensor_shape == (2,)
+
+
+def test_setitem_with_list_of_columns_keeps_other_nested_columns():
+    """Assigning to a list of base columns leaves a nested column of the frame as it is."""
+    nf = generate_data(3, 2, seed=1)
+    nested_before = nf["nested"].copy()
+    nf[["a", "b"]] = np.zeros((3, 2))
+    assert nf["a"].tolist() == [0.0, 0.0, 0.0]
+    assert isinstance(nf["nested"].dtype, NestedDtype)
+    assert nf["nested"].array.equals(nested_before.array)
