@@ -35,7 +35,7 @@
 from __future__ import annotations  # Self in Python 3.10
 
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
-from typing import Any, cast
+from typing import Any, Literal, NoReturn, cast
 
 import numpy as np
 import pandas as pd
@@ -44,7 +44,7 @@ from numpy.typing import ArrayLike, DTypeLike
 from pandas import Index
 from pandas._typing import InterpolateOptions
 from pandas.api.extensions import no_default
-from pandas.api.types import pandas_dtype
+from pandas.api.types import is_float, pandas_dtype
 from pandas.core.arrays import ArrowExtensionArray, ExtensionArray  # type: ignore[attr-defined]
 from pandas.core.dtypes.common import is_float_dtype
 from pandas.core.indexers import (  # type: ignore[attr-defined]
@@ -413,7 +413,19 @@ class NestedExtensionArray(ExtensionArray):
     # We do not implement it yet, because pa.compute.equal does not work for struct arrays
     # ArrowExtensionArray does not implement it for struct arrays neither
     def __eq__(self, other):
-        return super().__eq__(other)
+        """Not supported, raises ``TypeError``. Use :meth:`equals` to compare two whole arrays."""
+        self._raise_not_comparable("==")
+
+    def __ne__(self, other):
+        """Not supported, raises ``TypeError``. Use :meth:`equals` to compare two whole arrays."""
+        self._raise_not_comparable("!=")
+
+    def __contains__(self, item: object) -> bool:
+        """Whether the array has a missing value, for a missing ``item``. Not supported for any other
+        item, raises ``TypeError``: it would take comparing the nested dataframes."""
+        if item is None or item is pd.NA or (is_float(item) and np.isnan(item)):
+            return self._hasna
+        self._raise_not_comparable("in")
 
     def to_numpy(
         self,
@@ -669,6 +681,80 @@ class NestedExtensionArray(ExtensionArray):
         if not isinstance(other, type(self)):
             return False
         return self._storage == other._storage
+
+    def _raise_not_comparable(self, operation: str) -> NoReturn:
+        """Raise the TypeError of the operations that need to compare or order the elements."""
+        raise TypeError(
+            f"{operation} is not supported for nested columns: nested dataframes cannot be hashed, "
+            "compared or ordered as whole values"
+        )
+
+    def _values_for_factorize(self) -> tuple[np.ndarray, Any]:
+        """Not supported: nested dataframes cannot be hashed.
+
+        pandas hashes these values for ``factorize``, ``groupby``, ``merge``
+        and ``DataFrame.duplicated``. Without this, its hash table would
+        take every element for a different one, and give wrong results.
+        """
+        self._raise_not_comparable("Hashing")
+
+    def duplicated(self, keep: Literal["first", "last", False] = "first") -> np.ndarray:
+        """Not supported, raises ``TypeError``: nested dataframes cannot be compared as whole values.
+
+        This is also what ``Series.duplicated`` and ``Series.drop_duplicates`` raise.
+        """
+        self._raise_not_comparable("duplicated()")
+
+    def unique(self) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Not supported, raises ``TypeError``: nested dataframes cannot be compared as whole values.
+
+        This is also what ``Series.unique`` and ``Series.nunique`` raise.
+        """
+        self._raise_not_comparable("unique()")
+
+    def value_counts(self, dropna: bool = True) -> pd.Series:
+        """Not supported, raises ``TypeError``: nested dataframes cannot be compared as whole values.
+
+        This is also what ``Series.value_counts`` raises.
+        """
+        self._raise_not_comparable("value_counts()")
+
+    def _values_for_argsort(self) -> np.ndarray:
+        """Not supported: nested dataframes have no order.
+
+        pandas sorts these values for ``argsort``, ``sort_values``,
+        ``argmin`` and ``argmax``. An array without any nested dataframe to
+        order, empty or of missing values only, gives placeholder values, so
+        that pandas handles it as it does for any array.
+        """
+        if self.list_array.null_count == len(self):
+            return np.empty(len(self), dtype=object)
+        self._raise_not_comparable("Sorting")
+
+    def searchsorted(self, value, side="left", sorter=None):
+        """Not supported, raises ``TypeError``: nested dataframes have no order."""
+        self._raise_not_comparable("searchsorted()")
+
+    def _rank(self, **kwargs):
+        """Not supported, raises ``TypeError``: nested dataframes have no order.
+
+        This is what ``Series.rank`` raises.
+        """
+        self._raise_not_comparable("rank()")
+
+    def _mode(self, dropna: bool = True) -> Self:  # type: ignore[name-defined] # noqa: F821
+        """Not supported, raises ``TypeError``: nested dataframes cannot be compared as whole values.
+
+        This is what ``Series.mode`` raises.
+        """
+        self._raise_not_comparable("mode()")
+
+    def isin(self, values) -> np.ndarray:
+        """Not supported, raises ``TypeError``: nested dataframes cannot be compared as whole values.
+
+        This is also what ``Series.isin`` raises.
+        """
+        self._raise_not_comparable("isin()")
 
     def dropna(self) -> Self:  # type: ignore[name-defined] # noqa: F821
         """Return a new ExtensionArray with missing values removed.

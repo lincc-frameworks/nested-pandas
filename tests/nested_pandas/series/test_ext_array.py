@@ -1678,7 +1678,7 @@ def test___iter__():
 
 
 def test___eq__():
-    """Check it raises NotImplementedError."""
+    """Check == and != raise a TypeError saying they are not supported, and equals() still works."""
     struct_array = pa.StructArray.from_arrays(
         arrays=[
             pa.array([np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 1.0])]),
@@ -1688,8 +1688,14 @@ def test___eq__():
     )
     series = pd.Series(struct_array, dtype=NestedDtype(struct_array.type), index=[100, 101])
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(TypeError, match="== is not supported for nested columns"):
         _ = series == series
+    with pytest.raises(TypeError, match="!= is not supported for nested columns"):
+        _ = series != series
+    with pytest.raises(TypeError, match="== is not supported for nested columns"):
+        _ = series.array == series.array
+    assert series.equals(series.copy())
+    assert series.array.equals(series.array.copy())
 
 
 def test_field_names():
@@ -2387,3 +2393,69 @@ def test__from_factorized():
         NestedExtensionArray._from_factorized(
             [0], NestedExtensionArray.from_sequence([{"a": [1, 2, 3], "b": [4, 5, 6]}])
         )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda array: array.duplicated(),
+        lambda array: array.unique(),
+        lambda array: array.value_counts(),
+        lambda array: array.isin([pd.DataFrame({"a": [1]})]),
+        lambda array: array.factorize(),
+        lambda array: array._values_for_factorize(),
+    ],
+)
+def test_operations_comparing_elements_raise(operation):
+    """Operations that need to tell equal elements apart raise, they would otherwise give wrong results."""
+    array = NestedExtensionArray.from_sequence([{"a": [1]}, {"a": [1]}, None])
+    with pytest.raises(TypeError, match="not supported for nested columns"):
+        operation(array)
+
+
+def test___contains__():
+    """`in` tells whether the array has a missing value, and raises for any other item."""
+    with_missing = NestedExtensionArray.from_sequence([{"a": [1]}, None])
+    without_missing = with_missing[:1]
+    for missing in (None, pd.NA, np.nan):
+        assert missing in with_missing
+        assert missing not in without_missing
+    with pytest.raises(TypeError, match="in is not supported for nested columns"):
+        _ = pd.DataFrame({"a": [1]}) in with_missing
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda array: array.argsort(),
+        lambda array: array.argmin(),
+        lambda array: array.argmax(),
+        lambda array: array.searchsorted(pd.DataFrame({"a": [1]})),
+        lambda array: array._rank(),
+        lambda array: array._mode(),
+        lambda array: pd.Series(array).sort_values(),
+        lambda array: pd.Series(array).rank(),
+        lambda array: pd.Series(array).mode(),
+        lambda array: pd.Series(array).idxmax(),
+        lambda array: pd.DataFrame({"n": array}).sort_values("n"),
+    ],
+)
+def test_operations_ordering_elements_raise(operation):
+    """Operations that need to order or compare the elements raise a TypeError that says so."""
+    array = NestedExtensionArray.from_sequence([{"a": [2]}, {"a": [1]}, None])
+    with pytest.raises(TypeError, match="not supported for nested columns"):
+        operation(array)
+
+
+def test_sorting_without_elements_to_order():
+    """Arrays that are empty or hold only missing values have nothing to order, and behave as in pandas."""
+    all_missing = NestedExtensionArray.from_sequence(
+        [None, None], dtype=NestedDtype.from_columns({"a": pa.int64()})
+    )
+    assert sorted(all_missing.argsort().tolist()) == [0, 1]
+    assert len(pd.Series(all_missing).sort_values()) == 2
+    # pandas raises a ValueError for these, with a message that depends on its version
+    with pytest.raises(ValueError):
+        all_missing.argmax()
+    with pytest.raises(ValueError):
+        all_missing[:0].argmin()

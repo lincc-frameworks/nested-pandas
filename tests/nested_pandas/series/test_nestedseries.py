@@ -277,3 +277,36 @@ def test_nestedseries_to_lists_single_column():
     assert len(lists) == 2
     assert lists["a"][0] == [1, 2]
     assert lists["a"][1] == [3, 4]
+
+
+def _element(value: int, n_rows: int = 2) -> pd.DataFrame:
+    """A nested dataframe of ``n_rows`` rows, with ``value`` in column "a"."""
+    return pd.DataFrame({"a": [value] * n_rows})
+
+
+@pytest.fixture
+def nested_series():
+    """A NestedSeries of [df(0), NA, df(2)] with index [10, 11, 12]."""
+    dtype = NestedDtype.from_columns({"a": pa.int64()})
+    return NestedSeries([_element(0), None, _element(2)], index=[10, 11, 12], dtype=dtype, name="nested")
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda s: s.duplicated(),
+        lambda s: s.drop_duplicates(),
+        lambda s: s.value_counts(),
+        lambda s: s.value_counts(dropna=False),
+        lambda s: s.unique(),
+        lambda s: s.nunique(),
+        lambda s: s.is_unique,
+        lambda s: s.isin([_element(0)]),
+        lambda s: pd.factorize(s),
+    ],
+)
+def test_nestedseries_operations_comparing_elements_raise(nested_series, operation):
+    """Operations that need to tell equal elements apart raise, for a NestedSeries and a pandas one."""
+    for series in (nested_series, pd.Series(nested_series)):
+        with pytest.raises(TypeError, match="not supported for nested columns"):
+            operation(series)
