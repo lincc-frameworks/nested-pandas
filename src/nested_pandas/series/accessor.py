@@ -473,7 +473,7 @@ class NestSeriesAccessor(Mapping):
 
         self._series.array.set_flat_field(key, pa_array, keep_dtype=True)
 
-    def __iter__(self) -> Generator[str, None, None]:
+    def __iter__(self) -> Generator[str]:
         return iter(self._series.array.field_names)
 
     def __len__(self) -> int:

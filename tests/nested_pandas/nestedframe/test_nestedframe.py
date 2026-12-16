@@ -2726,7 +2726,7 @@ def test_nest_lists():
     assert len(empty_ndf) == 0
     assert empty_ndf.nested.explode().shape == (0, 2)
     assert empty_ndf.nested.nest.columns == ["b", "c"]
-    assert set(empty_ndf.columns) == set(["a", "nested"])
+    assert set(empty_ndf.columns) == {"a", "nested"}
 
     # Test packing empty lists as columns.
     empty_list_ndf = NestedFrame({"a": [1], "b": [[]], "c": [[]]})
