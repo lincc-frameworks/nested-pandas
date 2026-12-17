@@ -988,7 +988,7 @@ class NestedFrame(pd.DataFrame):
 
             # split nested_labels by nested column
             if len(nested_labels) > 0:
-                nested_cols = set([label.split(".")[0] for label in nested_labels])
+                nested_cols = {label.split(".")[0] for label in nested_labels}
 
                 # drop targeted sub-columns for each nested column
                 for col in nested_cols:

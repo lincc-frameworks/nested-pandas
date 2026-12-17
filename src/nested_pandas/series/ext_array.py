@@ -1256,7 +1256,7 @@ class NestedExtensionArray(ExtensionArray):
         list_index = np.arange(len(self), dtype=int)
         return np.repeat(list_index, self.list_lengths)
 
-    def iter_field_lists(self, field: str) -> Generator[np.ndarray, None, None]:
+    def iter_field_lists(self, field: str) -> Generator[np.ndarray]:
         """Iterate over single field nested lists, as numpy arrays
 
         Parameters
