@@ -2782,7 +2782,12 @@ class NestedFrame(pd.DataFrame):
         written in full but is read back as objects. As for any column,
         floats are written with ``double_precision`` digits, 10 by default.
 
-        Frames without nested columns are written as in pandas.
+        A frame with tensor columns is also written with ``orient="table"``
+        by default, which reads back with its tensor columns. Any other
+        ``orient`` can be asked for: it writes each tensor as nested lists,
+        which do not read back as tensors, but as a column of lists.
+
+        Frames without nested or tensor columns are written as in pandas.
 
         Examples
         --------
@@ -2796,6 +2801,8 @@ class NestedFrame(pd.DataFrame):
         """
         if len(self.nested_columns) > 0:
             orient = table_orient_for_nested(orient)
+        elif orient is None and any(isinstance(dtype, TensorDtype) for dtype in self.dtypes):
+            orient = "table"
         return super().to_json(path_or_buf, orient=orient, **kwargs)
 
     def to_parquet(
