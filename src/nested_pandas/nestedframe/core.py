@@ -32,11 +32,11 @@ from nested_pandas.nestedframe.expr import (
     _SeriesFromNest,
     _subexprs_by_nest,
 )
+from nested_pandas.series._registry import get_series_class, series_from_manager, wrap_series
 from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
 from nested_pandas.series.ext_array import NestedExtensionArray
 from nested_pandas.series.nestedseries import NestedSeries
 from nested_pandas.series.packer import pack, pack_lists, pack_sorted_df_into_struct
-from nested_pandas.series.registry import get_series_class, series_from_manager, wrap_series
 from nested_pandas.series.utils import is_pa_type_a_list, transpose_list_struct_chunked
 from nested_pandas.tensors.display import tensor_column_formatter
 from nested_pandas.tensors.dtype import TensorDtype
@@ -257,7 +257,7 @@ class NestedFrame(pd.DataFrame):
 
         A column of a nested or tensor dtype comes as the Series subclass
         registered for it, ``NestedSeries`` or ``TensorSeries``, however it is
-        selected, see :mod:`nested_pandas.series.registry`. Any other Series
+        selected, see :mod:`nested_pandas.series._registry`. Any other Series
         is a plain pandas Series, and so is a row, see :meth:`_is_row`.
         """
 
@@ -269,7 +269,7 @@ class NestedFrame(pd.DataFrame):
 
     def _constructor_sliced_from_mgr(self, mgr, axes):
         """Build a column or a row of the frame from its block manager, a column in the class for its
-        dtype, see :func:`nested_pandas.series.registry.series_from_manager`."""
+        dtype, see :func:`nested_pandas.series._registry.series_from_manager`."""
         return series_from_manager(mgr, axes, use_registry=not self._is_row(mgr.index))
 
     def _is_row(self, index: pd.Index) -> bool:

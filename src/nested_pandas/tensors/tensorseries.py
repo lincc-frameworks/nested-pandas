@@ -16,7 +16,7 @@ from nested_pandas._indexing import (
     ValueWrappingLocIndexer,
     warns_on_chained_assignment,
 )
-from nested_pandas.series.registry import register_series_class, series_for_dtype, series_from_manager
+from nested_pandas.series._registry import register_series_class, series_for_dtype, series_from_manager
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, _is_na
 
@@ -165,7 +165,7 @@ class TensorSeries(pd.Series):
 
     def _constructor_from_mgr(self, mgr, axes):
         """Build the result of a Series operation from its block manager, in the class for its dtype,
-        see :func:`nested_pandas.series.registry.series_from_manager`."""
+        see :func:`nested_pandas.series._registry.series_from_manager`."""
         return series_from_manager(mgr, axes)
 
     @classmethod
