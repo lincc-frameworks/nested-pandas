@@ -44,6 +44,8 @@ class _NestedSeriesResult(pd.Series):
         """Refuse a concatenation of nested series of different dtypes, and hand back a plain pandas
         Series finalized as usual, see :meth:`pandas.Series.__finalize__`."""
         if method == "concat":
+            # The distinct NestedDtype objects of the series that were concatenated. A nested dtype is
+            # compared as a whole: the names, the order and the types of its sub-columns.
             dtypes = {obj.dtype for obj in other.objs if isinstance(obj, pd.Series)}
             nested_dtypes = sorted((dtype for dtype in dtypes if isinstance(dtype, NestedDtype)), key=str)
             if len(nested_dtypes) > 1:

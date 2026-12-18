@@ -256,6 +256,40 @@ def test_concat_of_frames_with_different_nested_dtypes_raises(other_columns):
         assert len(result) == 4
 
 
+@pytest.mark.parametrize(
+    "left_columns,right_columns",
+    [
+        # the same set of sub-column types, [int, int, float] against [int, float, float]
+        (
+            {"a": pa.int64(), "b": pa.int64(), "c": pa.float64()},
+            {"a": pa.int64(), "b": pa.float64(), "c": pa.float64()},
+        ),
+        # the same types under other names
+        ({"a": pa.int64(), "b": pa.float64()}, {"a": pa.int64(), "z": pa.float64()}),
+        # the same names and types in another order
+        ({"a": pa.int64(), "b": pa.float64()}, {"b": pa.float64(), "a": pa.int64()}),
+        # one more sub-column
+        ({"a": pa.int64(), "b": pa.float64()}, {"a": pa.int64(), "b": pa.float64(), "c": pa.float64()}),
+    ],
+)
+def test_concat_compares_names_order_and_types_of_sub_columns(left_columns, right_columns):
+    """Nested dtypes are compared as a whole for concatenation: the names, the order and the types of
+    their sub-columns. Sharing the same set of sub-column types does not make two of them equal."""
+    left = NestedSeries(_nested_series(NestedDtype.from_columns(left_columns), [0, 1]))
+    right = NestedSeries(_nested_series(NestedDtype.from_columns(right_columns), [2, 3]))
+    assert left.dtype != right.dtype
+
+    with pytest.raises(TypeError, match="Cannot concatenate nested series of different dtypes"):
+        pd.concat([left, right])
+    with pytest.raises(TypeError, match="Cannot concatenate nested columns of different dtypes"):
+        pd.concat([NestedFrame({"n": left}), NestedFrame({"n": right})])
+
+    # The same dtype built twice concatenates
+    again = NestedSeries(_nested_series(NestedDtype.from_columns(left_columns), [2, 3]))
+    assert pd.concat([left, again]).dtype == left.dtype
+    assert pd.concat([NestedFrame({"n": left}), NestedFrame({"n": again})])["n"].dtype == left.dtype
+
+
 def test_concat_that_keeps_nested_columns_is_unchanged():
     """Concatenation works for one nested dtype, and side by side for different ones."""
     dtype = NestedDtype.from_columns({"a": pa.int64()})

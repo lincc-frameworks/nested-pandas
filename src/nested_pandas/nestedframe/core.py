@@ -282,12 +282,19 @@ class NestedFrame(pd.DataFrame):
         pandas has no common dtype for two nested dtypes, so it concatenates
         such columns as objects, which are no longer nested.
 
+        The dtype of a nested column is compared as a whole: two are the same
+        only if their sub-columns have the same names, in the same order, with
+        the same types. So ``nested<a: [int64], b: [int64], c: [double]>`` and
+        ``nested<a: [int64], b: [double], c: [double]>`` are different.
+
         Raises
         ------
         TypeError
             If a column is nested, with different dtypes, in the frames that
             were concatenated, and is not nested in the result.
         """
+        # For each column of the frames, the distinct NestedDtype objects it has across them. These
+        # are whole dtypes of columns, not the types of their sub-columns.
         nested_dtypes: dict[Any, set] = defaultdict(set)
         for obj in objs:
             if isinstance(obj, pd.DataFrame):
