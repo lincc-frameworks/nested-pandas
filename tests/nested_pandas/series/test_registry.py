@@ -8,8 +8,8 @@ from pandas.api.extensions import ExtensionDtype
 
 from nested_pandas import NestedDtype, NestedFrame, NestedSeries, TensorDtype, TensorSeries
 from nested_pandas.datasets import generate_data
-from nested_pandas.series import registry
-from nested_pandas.series.registry import (
+from nested_pandas.series import _registry as registry
+from nested_pandas.series._registry import (
     get_series_class,
     register_series_class,
     series_for_dtype,

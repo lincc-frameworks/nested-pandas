@@ -9,8 +9,8 @@ from nested_pandas._indexing import (
     ValueWrappingLocIndexer,
     warns_on_chained_assignment,
 )
+from nested_pandas.series._registry import get_series_class, register_series_class, series_from_manager
 from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
-from nested_pandas.series.registry import get_series_class, register_series_class, series_from_manager
 
 __all__ = ["NestedSeries"]
 
@@ -59,7 +59,7 @@ class _NestedSeriesResult(pd.Series):
 
 def _series_for_dtype_or_result(data=None, *args, **kwargs) -> pd.Series:
     """Build a Series in the class registered for its dtype, as
-    :func:`nested_pandas.series.registry.series_for_dtype` does, or else as a
+    :func:`nested_pandas.series._registry.series_for_dtype` does, or else as a
     :class:`_NestedSeriesResult`, see ``NestedSeries._constructor``"""
     series = pd.Series(data, *args, **kwargs)
     series_class = get_series_class(series.dtype) or _NestedSeriesResult
