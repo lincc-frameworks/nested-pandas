@@ -298,7 +298,8 @@ def test_to_flat_multiple_nesting():
     nnf = NestedFrame.from_flat(nf, base_columns=[], on="id", name="outer")
 
     actual = nnf["outer"].nest.to_flat()
-    desired = nf.set_index("id")
+    # to_flat() gives a pandas DataFrame, whose nested column is a pandas Series
+    desired = pd.DataFrame(nf.set_index("id"))
     assert_frame_equal(desired, actual)
 
 

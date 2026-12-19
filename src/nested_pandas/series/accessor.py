@@ -455,7 +455,7 @@ class NestSeriesAccessor(Mapping):
 
         # Set single value for all rows
         if ndim == 0:
-            self._series.array.set_flat_field(key, value, keep_dtype=True)
+            self._set_flat_field(key, value)
             return
 
         if isinstance(value, pd.Series) and not self.flat_index.equals(value.index):
@@ -471,7 +471,21 @@ class NestSeriesAccessor(Mapping):
                 f"{len(self._series)}."
             )
 
-        self._series.array.set_flat_field(key, pa_array, keep_dtype=True)
+        self._set_flat_field(key, pa_array)
+
+    def _set_flat_field(self, key: str, value) -> None:
+        """Replace the values of a field of the series, leaving alone anything that shares its data.
+
+        The extension array of the series may be shared, e.g. with the frame
+        the series is a column of, which pandas only copies when the series is
+        written to through pandas. So the field is set in a copy of the array,
+        which is cheap since the pyarrow data is shared, and the series is
+        given that copy.
+        """
+        array = self._series.array.copy()
+        array.set_flat_field(key, value, keep_dtype=True)
+        new_series = pd.Series(array, index=self._series.index, name=self._series.name, copy=False)
+        self._series._update_inplace(new_series)
 
     def __iter__(self) -> Generator[str]:
         return iter(self._series.array.field_names)

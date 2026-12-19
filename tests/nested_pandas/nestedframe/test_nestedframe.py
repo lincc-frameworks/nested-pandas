@@ -2407,16 +2407,15 @@ def test_explode_non_unique_index():
     # Check that explode does nothing on a non-list base column
     assert_frame_equal(nf, nf.explode("a"))
 
-    # Check that explode works on a base column
+    # Check that explode works on a base column. Compared as pandas DataFrames: the nested columns of
+    # a NestedFrame are NestedSeries, and those of a pandas DataFrame are pandas Series.
     assert_frame_equal(
         pd.DataFrame(nf).explode("unaligned_list_t"),
-        nf.explode("unaligned_list_t"),
-        check_frame_type=False,
+        pd.DataFrame(nf.explode("unaligned_list_t")),
     )
     assert_frame_equal(
         pd.DataFrame(nf).explode("aligned_list_t", ignore_index=True),
-        nf.explode("aligned_list_t", ignore_index=True),
-        check_frame_type=False,
+        pd.DataFrame(nf.explode("aligned_list_t", ignore_index=True)),
     )
 
     # Check that explode works on a single nested column

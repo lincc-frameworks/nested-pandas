@@ -2531,3 +2531,27 @@ def test_sorting_without_elements_to_order():
         all_missing.argmax()
     with pytest.raises(ValueError):
         all_missing[:0].argmin()
+
+
+@pytest.mark.parametrize(
+    "modify",
+    [
+        lambda array: array.set_flat_field("a", [0, 0, 0]),
+        lambda array: array.set_list_field("a", [[0, 0], [0]]),
+        lambda array: array.fill_field_lists("a", [5, 6]),
+        lambda array: array.pop_fields(["b"]),
+        lambda array: array.__setitem__(0, None),
+    ],
+)
+def test_read_only_array_cannot_be_modified_in_place(modify):
+    """Every method that changes the array in place refuses a read-only array, and leaves it as it is."""
+    array = NestedExtensionArray.from_sequence([{"a": [1, 2], "b": [1.0, 2.0]}, {"a": [3], "b": [3.0]}])
+    original = array.copy()
+    array._readonly = True
+    with pytest.raises(ValueError, match="Cannot modify read-only array"):
+        modify(array)
+    assert array.equals(original)
+    assert array.field_names == ["a", "b"]
+
+    # A copy is writable
+    modify(array.copy())
