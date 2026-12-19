@@ -166,7 +166,14 @@ class NestedDtype(ExtensionDtype):
         return cls.from_columns(fields)
 
     def _get_common_dtype(self, dtypes: list) -> Self | None:  # type: ignore[name-defined] # noqa: F821
-        """The common dtype of ``dtypes``: this dtype if they are all equal to it, otherwise None."""
+        """The common dtype of ``dtypes``: this dtype if they are all equal to it, otherwise None, for
+        which pandas uses ``object``.
+
+        pandas asks for it to concatenate columns, and also to take a row of a
+        frame with several nested columns, where ``object`` is the right
+        answer. So it cannot refuse nested columns of different dtypes: for
+        concatenation, :meth:`NestedFrame.__finalize__` does.
+        """
         if all(dtype == self for dtype in dtypes):
             return self
         return None
