@@ -23,6 +23,28 @@ from nested_pandas.series.utils import (
 __all__ = ["NestedDtype"]
 
 
+def table_orient_for_nested(orient: str | None) -> str:
+    """The ``orient`` to write nested columns to JSON with: "table", the default for them.
+
+    The "table" format is the only one that records the dtype of the
+    columns, so the only one ``pandas.read_json`` reads nested columns back
+    from. With any other, it gives columns of dicts or lists, which do not
+    convert back.
+
+    Raises
+    ------
+    ValueError
+        If another ``orient`` is asked for.
+    """
+    if orient is None or orient == "table":
+        return "table"
+    raise ValueError(
+        f"Nested columns can only be written to JSON with orient='table', got orient={orient!r}: "
+        "pandas.read_json does not read nested columns back from the other formats. "
+        "Read the result with pandas.read_json(..., orient='table')."
+    )
+
+
 @register_extension_dtype
 class NestedDtype(ExtensionDtype):
     """Data type to handle packed time series data

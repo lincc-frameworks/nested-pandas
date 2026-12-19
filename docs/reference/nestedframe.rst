@@ -63,6 +63,7 @@ I/O
     :toctree: api/
 
     NestedFrame.to_parquet
+    NestedFrame.to_json
     NestedFrame.to_pandas
     NestedFrame.to_dict
     read_parquet

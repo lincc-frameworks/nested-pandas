@@ -1,3 +1,4 @@
+import io
 import operator
 import re
 import warnings
@@ -969,3 +970,39 @@ def test_chained_assignment_to_tensor_column_warns(frame_with_tensors, assign):
         series = nf["img"]
         series[11] = tensor(9)
         series.loc[12] = tensor(8)
+
+
+def test_to_json_of_tensor_columns_uses_table_orient():
+    """Tensor columns are written to JSON in the table format, which reads back as tensors."""
+    stack = tensor_stack([1, 2, 3])
+    frame = NestedFrame({"x": [1, 2, 3]})
+    frame["image"] = TensorSeries.from_stack(stack)
+    frame.loc[1, "image"] = None
+
+    for json in (frame.to_json(), frame.to_json(orient="table")):
+        restored = pd.read_json(io.StringIO(json), orient="table")
+        assert restored["image"].dtype == frame["image"].dtype
+        assert restored["image"].isna().tolist() == [False, True, False]
+        np.testing.assert_allclose(restored["image"].array.to_stack()[[0, 2]], stack[[0, 2]])
+
+    restored = pd.read_json(io.StringIO(frame["image"].to_json()), orient="table")
+    assert restored["image"].dtype == frame["image"].dtype
+
+
+@pytest.mark.parametrize("orient", ["records", "split", "index", "columns", "values"])
+def test_to_json_of_tensor_columns_allows_other_orients(orient):
+    """The other JSON formats can be asked for: they write tensors as nested lists, as pandas does."""
+    frame = NestedFrame({"x": [1, 2, 3]})
+    frame["image"] = TensorSeries.from_stack(tensor_stack([1, 2, 3]))
+
+    assert frame.to_json(orient=orient) == pd.DataFrame(frame).to_json(orient=orient)
+    if orient not in ("columns", "values"):  # which pandas does not take for a series
+        assert frame["image"].to_json(orient=orient) == pd.Series(frame["image"]).to_json(orient=orient)
+
+    # They do not read back as tensors, but as lists with the values of the tensors
+    if orient == "records":
+        restored = pd.read_json(io.StringIO(frame.to_json(orient=orient)), orient=orient)
+        assert restored["image"].dtype == object
+        np.testing.assert_allclose(
+            np.stack([np.asarray(element) for element in restored["image"]]), tensor_stack([1, 2, 3])
+        )
