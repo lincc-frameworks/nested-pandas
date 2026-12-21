@@ -16,6 +16,7 @@ from nested_pandas._indexing import (
     ValueWrappingLocIndexer,
     warns_on_chained_assignment,
 )
+from nested_pandas.series._registry import register_series_class, series_for_dtype, series_from_manager
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, _is_na
 
@@ -34,14 +35,6 @@ def tensor_only(func):
         return result
 
     return wrapper
-
-
-def _tensor_series_or_series(data=None, *args, **kwargs) -> pd.Series:
-    """Build a Series, as TensorSeries if it is of TensorDtype, see ``TensorSeries._constructor``"""
-    series = pd.Series(data, *args, **kwargs)
-    if isinstance(series.dtype, TensorDtype):
-        return TensorSeries(series)
-    return series
 
 
 class TensorSeries(pd.Series):
@@ -168,7 +161,12 @@ class TensorSeries(pd.Series):
         other dtype, such as ``isna()``, become a plain pandas Series, so a
         TensorSeries is never held over data its methods cannot handle.
         """
-        return _tensor_series_or_series
+        return series_for_dtype
+
+    def _constructor_from_mgr(self, mgr, axes):
+        """Build the result of a Series operation from its block manager, in the class for its dtype,
+        see :func:`nested_pandas.series._registry.series_from_manager`."""
+        return series_from_manager(mgr, axes)
 
     @classmethod
     def from_stack(
@@ -311,3 +309,6 @@ class TensorSeries(pd.Series):
         Name: t, dtype: fixed_size_list<item: double>[4][pyarrow]
         """
         return pd.Series(self.array.to_arrow_ext_array(storage=True), index=self.index, name=self.name)
+
+
+register_series_class(TensorDtype, TensorSeries)

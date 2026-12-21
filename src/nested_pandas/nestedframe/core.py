@@ -32,6 +32,7 @@ from nested_pandas.nestedframe.expr import (
     _SeriesFromNest,
     _subexprs_by_nest,
 )
+from nested_pandas.series._registry import get_series_class, series_from_manager, wrap_series
 from nested_pandas.series.dtype import NestedDtype, table_orient_for_nested
 from nested_pandas.series.ext_array import NestedExtensionArray
 from nested_pandas.series.nestedseries import NestedSeries
@@ -40,7 +41,6 @@ from nested_pandas.series.utils import is_pa_type_a_list, transpose_list_struct_
 from nested_pandas.tensors.display import tensor_column_formatter
 from nested_pandas.tensors.dtype import TensorDtype
 from nested_pandas.tensors.ext_array import TensorExtensionArray, is_tensor_stack
-from nested_pandas.tensors.tensorseries import TensorSeries
 
 pd.set_option("display.max_rows", 30)
 pd.set_option("display.min_rows", 5)
@@ -100,20 +100,6 @@ _HTML_CELL_FORMATTERS: dict[type[pd.api.extensions.ExtensionDtype], Callable[[],
 }
 """Extension dtypes with a custom cell rendering in NestedFrame HTML reprs, mapped to a factory of
 their cell formatter. A fresh formatter is made per column and per repr, so it may keep state."""
-
-
-_SERIES_TYPES: dict[type[pd.api.extensions.ExtensionDtype], type[pd.Series]] = {
-    TensorDtype: TensorSeries,
-}
-
-_ELEMENT_SERIES_TYPES: dict[type[pd.api.extensions.ExtensionDtype], type[pd.Series]] = {
-    NestedDtype: NestedSeries,
-    TensorDtype: TensorSeries,
-}
-"""The Series subclasses of the dtypes whose elements pandas misreads in assignments, a nested
-dataframe or a tensor, which rewrap them, see :mod:`nested_pandas._indexing`."""
-"""Extension dtypes whose base columns are returned as a Series subclass by ``NestedFrame.__getitem__``.
-Nested columns are handled separately, since they are also addressable by their hierarchical names."""
 
 
 def _html_cell_formatter(dtype: Any) -> Callable[[Any], str] | None:
@@ -264,6 +250,40 @@ class NestedFrame(pd.DataFrame):
     def _constructor_expanddim(self) -> Self:  # type: ignore[name-defined] # noqa: F821
         return NestedFrame
 
+    @property
+    def _constructor_sliced(self):
+        """Constructor pandas uses for the Series it makes out of a frame: its columns, its rows and
+        the results of reductions.
+
+        A column of a nested or tensor dtype comes as the Series subclass
+        registered for it, ``NestedSeries`` or ``TensorSeries``, however it is
+        selected, see :mod:`nested_pandas.series._registry`. Any other Series
+        is a plain pandas Series, and so is a row, see :meth:`_is_row`.
+        """
+
+        def series_of_frame(data=None, *args, **kwargs) -> pd.Series:
+            series = pd.Series(data, *args, **kwargs)
+            return series if self._is_row(series.index) else wrap_series(series)
+
+        return series_of_frame
+
+    def _constructor_sliced_from_mgr(self, mgr, axes):
+        """Build a column or a row of the frame from its block manager, a column in the class for its
+        dtype, see :func:`nested_pandas.series._registry.series_from_manager`."""
+        return series_from_manager(mgr, axes, use_registry=not self._is_row(mgr.index))
+
+    def _is_row(self, index: pd.Index) -> bool:
+        """Whether a Series with this index, made out of the frame, is one of its rows.
+
+        The row of a frame whose columns all have the same nested dtype is
+        itself of that dtype. It is not a nested column, though: its labels
+        are the columns of the frame, which a ``NestedSeries`` would take for
+        the names of nested sub-columns. A row is indexed by the very object
+        that is the columns of the frame, which is how geopandas tells rows
+        apart too.
+        """
+        return index.is_(self.columns)
+
     def __finalize__(self, other, method=None, **kwargs):
         """Propagate metadata from ``other``, see :meth:`pandas.DataFrame.__finalize__`.
 
@@ -341,11 +361,9 @@ class NestedFrame(pd.DataFrame):
                 return value
         # The dtype of the column, without building the Series of all dtypes for each assignment
         dtype = self._get_column_array(position).dtype
-        for dtype_type, series_type in _ELEMENT_SERIES_TYPES.items():
-            if isinstance(dtype, dtype_type):
-                series = series_type(self.iloc[:, position])
-                return series._wrap_assigned_value(rows, value, positional=positional)
-        return value
+        if not hasattr(get_series_class(dtype), "_wrap_assigned_value"):
+            return value
+        return self.iloc[:, position]._wrap_assigned_value(rows, value, positional=positional)
 
     @property
     def loc(self) -> ValueWrappingLocIndexer:
@@ -501,27 +519,17 @@ class NestedFrame(pd.DataFrame):
 
         return super().__getitem__(item)
 
-    @staticmethod
-    def _wrap_series(series: pd.Series) -> pd.Series:
-        """Wrap a base column in the Series subclass for its dtype, if there is one."""
-        for dtype_type, series_type in _SERIES_TYPES.items():
-            if isinstance(series.dtype, dtype_type):
-                return series_type(series)
-        return series
-
     def _getitem_str(self, item):
-        if self._is_nested_column(item):
-            return NestedSeries(super().__getitem__(item))
-        # Preempt the nested check if the item is a base column, with or without
-        # dots and backticks.
+        # Preempt the nested check if the item is a column, with or without dots and backticks.
+        # pandas builds it with _constructor_sliced, so it comes in the Series subclass of its dtype.
         if item in self.columns:
-            return self._wrap_series(super().__getitem__(item))
+            return super().__getitem__(item)
         components = self._parse_hierarchical_components(item)
         # One more check on the entirety of the item name, in case backticks were used
         # (even if they weren't necessary).
         cleaned_item = ".".join(components)
         if cleaned_item in self.columns:
-            return self._wrap_series(super().__getitem__(cleaned_item))
+            return super().__getitem__(cleaned_item)
 
         # If a nested column name is passed, return a flat series for that column
         # flat series is chosen over list series for utility
