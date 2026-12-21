@@ -272,6 +272,21 @@ class TensorSeries(pd.Series):
         """
         return self.array.to_stack(na_value=na_value)
 
+    def to_json(self, path_or_buf=None, *, orient=None, **kwargs):
+        """Convert the series to a JSON string, see :meth:`pandas.Series.to_json`.
+
+        A tensor series is written with ``orient="table"`` by default, the
+        only format that ``pandas.read_json(..., orient="table")`` reads back
+        as a tensor series. Any other ``orient`` can be asked for: it writes
+        each tensor as nested lists, which do not read back as tensors, but
+        as lists.
+
+        Series of other dtypes are written as in pandas.
+        """
+        if orient is None and isinstance(self.dtype, TensorDtype):
+            orient = "table"
+        return super().to_json(path_or_buf, orient=orient, **kwargs)
+
     @tensor_only
     def to_arrow_fixed_lists(self) -> pd.Series:
         """Convert the series to a pandas Series of pyarrow fixed-size lists.
