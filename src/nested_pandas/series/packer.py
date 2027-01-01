@@ -96,7 +96,15 @@ def pack_flat(
     if on is not None:
         df = df.set_index(on)
     # pandas knows when index is pre-sorted, so it would do nothing if it is already sorted
-    sorted_flat = df.sort_index(kind="stable")
+    try:
+        sorted_flat = df.sort_index(kind="stable")
+    except TypeError:
+        if df.index.dtype != object or isinstance(df.index, pd.MultiIndex) or df.index.hasnans:
+            raise
+        # Sort mixed keys by integer codes so 1 and "1" stay distinct.
+        codes, keys = df.index.factorize(sort=True)
+        sorted_flat = df.set_axis(codes).sort_index(kind="stable")
+        return pack_sorted_df_into_struct(sorted_flat, name=name).set_axis(keys.rename(df.index.name))
     try:
         return pack_sorted_df_into_struct(sorted_flat, name=name)
     except ValueError:

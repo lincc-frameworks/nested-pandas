@@ -190,6 +190,16 @@ def test_pack_flat():
     assert_series_equal(actual, desired)
 
 
+def test_pack_flat_mixed_keys():
+    """Keep integer and string keys distinct and preserve row order within groups."""
+    df = pd.DataFrame({"key": ["1", 1, "1", 1], "x": [3, 2, 1, 4]})
+    packed = packer.pack_flat(df, on="key")
+
+    assert packed.index.name == "key"
+    assert packed.loc[1]["x"].tolist() == [2, 4]
+    assert packed.loc["1"]["x"].tolist() == [3, 1]
+
+
 def test_pack_flat_with_on():
     """Test pack_flat() where you pack on a given column."""
     df = pd.DataFrame(
